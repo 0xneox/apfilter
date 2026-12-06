@@ -1,0 +1,28 @@
+[Unit]
+Description=Acharya Prashant Reputation Intelligence — 24/7 monitoring worker
+Documentation=file:///opt/apfilter/deploy/GCP_DEPLOYMENT.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated unprivileged user created by deploy/setup-vm.sh
+User=rie
+Group=rie
+WorkingDirectory=/opt/apfilter
+# Secrets and runtime config (chmod 600, owned by root:rie)
+EnvironmentFile=/etc/rie/worker.env
+ExecStart=/bin/bash -lc 'exec npm run worker'
+Restart=always
+RestartSec=10
+# The worker handles SIGTERM and drains the in-flight cycle before exiting.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+# stdout/stderr -> journald (rotated by journald, see GCP_DEPLOYMENT.md).
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rie-worker
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

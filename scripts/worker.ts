@@ -1,0 +1,125 @@
+import fs from "node:fs";
+import path from "node:path";
+import { getServerEnv } from "@/lib/env";
+import { createLogger } from "@/lib/logger";
+import { captureException, initTelemetry } from "@/lib/telemetry";
+import { runMonitoringCycle } from "@/modules/monitoring/runner";
+
+const logger = createLogger("worker-daemon");
+
+function loadEnvFiles(): void {
+  const candidates = [".env.local", ".env"];
+  for (const filename of candidates) {
+    const fullPath = path.resolve(process.cwd(), filename);
+    if (!fs.existsSync(fullPath)) continue;
+    try {
+      if (typeof process.loadEnvFile === "function") {
+        process.loadEnvFile(fullPath);
+      }
+    } catch (error) {
+      logger.warn("Could not load env file", {
+        filename,
+        error: error instanceof Error ? error.message : "unknown",
+      });
+    }
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function main(): Promise<void> {
+  loadEnvFiles();
+  const telemetryEnabled = initTelemetry();
+
+  const once = process.argv.includes("--once");
+  const env = getServerEnv();
+  const intervalMs = env.SCAN_INTERVAL_MINUTES * 60 * 1000;
+  const controller = new AbortController();
+
+  const shutdown = (signalName: string) => {
+    logger.info("Shutdown signal received; stopping worker loop", {
+      signal: signalName,
+    });
+    controller.abort();
+  };
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  logger.info("24/7 Reputation Intelligence worker started", {
+    once,
+    scanIntervalMinutes: env.SCAN_INTERVAL_MINUTES,
+    youtubeMaxQueriesPerCycle: env.YOUTUBE_MAX_QUERIES_PER_CYCLE,
+    exportOutputDir: env.EXPORT_OUTPUT_DIR ?? null,
+    logFilePath: env.LOG_FILE_PATH ?? null,
+    telemetryEnabled,
+  });
+
+  while (!controller.signal.aborted) {
+    const cycleStart = Date.now();
+    try {
+      const report = await runMonitoringCycle();
+      logger.info("Worker monitoring cycle succeeded", {
+        target: report.targetName,
+        scans: report.scans.map((s) => ({
+          platform: s.platform,
+          status: s.status,
+          discovered: s.videosDiscovered,
+          duplicates: s.duplicatesSkipped,
+          quota: s.quotaUnitsUsed,
+        })),
+        analyzed: report.analysis.succeeded,
+        newlyFlagged: report.analysis.newlyFlaggedAdverseCount,
+        adverseTotal: report.exportSnapshot.adverseCount,
+        localCsvPath: report.exportSnapshot.localCsvPath,
+        localXlsxPath: report.exportSnapshot.localXlsxPath,
+      });
+    } catch (error) {
+      logger.error("Worker monitoring cycle failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      captureException(error, { phase: "monitoring_cycle" });
+      if (once) {
+        process.exitCode = 1;
+      }
+    }
+
+    if (once || controller.signal.aborted) {
+      break;
+    }
+
+    const elapsedMs = Date.now() - cycleStart;
+    const waitMs = Math.max(intervalMs - elapsedMs, 10_000);
+    logger.info("Sleeping until next scheduled monitoring cycle", {
+      nextRunInSeconds: Math.round(waitMs / 1000),
+    });
+    await sleep(waitMs, controller.signal);
+  }
+
+  logger.info("Worker exited cleanly");
+}
+
+void main().catch((error) => {
+  logger.error("Worker crashed during startup", {
+    error: error instanceof Error ? error.message : "unknown",
+  });
+  captureException(error, { phase: "worker_startup" });
+  process.exitCode = 1;
+});
+
