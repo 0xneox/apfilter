@@ -52,6 +52,7 @@ export async function GET(request: Request) {
     const validSeverities = new Set<string>([
       "all",
       "high_and_teasing",
+      "high_risk_and_criticism",
       ...SeverityTierValues,
     ]);
     const severity: SeverityFilter = validSeverities.has(rawSeverity)
@@ -62,7 +63,7 @@ export async function GET(request: Request) {
       rawPlatform === "all"
         ? "all"
         : SourcePlatformSchema.safeParse(rawPlatform).success
-          ? (rawPlatform as "youtube" | "instagram" | "manual")
+          ? (rawPlatform as "youtube" | "instagram" | "facebook" | "manual")
           : "all";
 
     const category =

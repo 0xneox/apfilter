@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       rawPlatform === "all"
         ? "all"
         : SourcePlatformSchema.safeParse(rawPlatform).success
-          ? (rawPlatform as "youtube" | "instagram" | "manual")
+          ? (rawPlatform as "youtube" | "instagram" | "facebook" | "manual")
           : "all";
 
     const rawCategory = searchParams.get("category") ?? "all";

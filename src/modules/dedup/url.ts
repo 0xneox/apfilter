@@ -25,6 +25,15 @@ const INSTAGRAM_HOSTS = new Set([
   "m.instagram.com",
 ]);
 
+const FACEBOOK_HOSTS = new Set([
+  "facebook.com",
+  "www.facebook.com",
+  "m.facebook.com",
+  "web.facebook.com",
+  "fb.watch",
+  "www.fb.watch",
+]);
+
 const TRACKING_QUERY_PARAMS = new Set([
   "utm_source",
   "utm_medium",
@@ -137,6 +146,42 @@ export function parseVideoUrl(rawUrl: string): ParsedVideoUrl {
       canonicalUrl: normalizedUrl,
       normalizedUrl,
       isShort: canonicalKind === "reel",
+    };
+  }
+
+  if (FACEBOOK_HOSTS.has(host)) {
+    const segments = url.pathname.split("/").filter(Boolean);
+    const isShort =
+      /(^|\/)reels?(\/|$)/i.test(url.pathname) || /\/share\/r\//i.test(url.pathname);
+
+    const queryId = url.searchParams.get("v");
+    let videoId: string | null = null;
+    if (queryId) {
+      videoId = queryId;
+    } else if (host === "fb.watch" || host === "www.fb.watch") {
+      videoId = segments[0] ?? null;
+    } else {
+      videoId = [...segments].reverse().find((segment) => /^\d{6,}$/.test(segment)) ?? null;
+    }
+
+    if (!videoId || !/^[A-Za-z0-9_-]{6,}$/.test(videoId)) {
+      throw new ValidationError(
+        "Could not extract a valid Facebook video ID from URL.",
+        { rawUrl },
+      );
+    }
+
+    const normalizedUrl = `https://www.facebook.com/watch/?v=${videoId}`;
+    const canonicalUrl = isShort
+      ? `https://www.facebook.com/reel/${videoId}`
+      : normalizedUrl;
+
+    return {
+      platform: "facebook",
+      platformVideoId: videoId,
+      canonicalUrl,
+      normalizedUrl,
+      isShort,
     };
   }
 

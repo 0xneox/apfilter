@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applyLowEvidenceGate } from "@/modules/classification/evidence-gate";
 import { applyStanceHarmGate } from "@/modules/classification/harm-gate";
 import {
   buildClassificationPrompt,
@@ -191,6 +192,49 @@ describe("stance harm gate", () => {
   it("leaves non-mockery categories untouched regardless of stance", () => {
     for (const category of ["PERSONAL_ATTACK", "ALLEGATION", "NEGATIVE_COMMENTARY", "POSITIVE"] as const) {
       const result = applyStanceHarmGate({ category, targetStance: "NEUTRAL" });
+      expect(result.category).toBe(category);
+      expect(result.applied).toBe(false);
+    }
+  });
+});
+
+describe("low-evidence gate", () => {
+  it("downgrades adverse categories to UNCERTAIN with no transcript and no frames", () => {
+    for (const category of [
+      "MEME",
+      "TROLL",
+      "PERSONAL_ATTACK",
+      "NEGATIVE_COMMENTARY",
+      "ALLEGATION",
+      "MISLEADING_CONTEXT",
+    ] as const) {
+      const result = applyLowEvidenceGate({
+        category,
+        hasTranscript: false,
+        hasFrames: false,
+      });
+      expect(result.category).toBe("UNCERTAIN");
+      expect(result.applied).toBe(true);
+      expect(result.reason).toContain("metadata only");
+    }
+  });
+
+  it("keeps the adverse category when a transcript OR frames provide real evidence", () => {
+    expect(
+      applyLowEvidenceGate({ category: "ALLEGATION", hasTranscript: true, hasFrames: false }),
+    ).toEqual({ category: "ALLEGATION", applied: false, reason: null });
+    expect(
+      applyLowEvidenceGate({ category: "ALLEGATION", hasTranscript: false, hasFrames: true }),
+    ).toEqual({ category: "ALLEGATION", applied: false, reason: null });
+  });
+
+  it("leaves non-adverse categories untouched even without content evidence", () => {
+    for (const category of ["NEUTRAL", "POSITIVE", "UNCERTAIN"] as const) {
+      const result = applyLowEvidenceGate({
+        category,
+        hasTranscript: false,
+        hasFrames: false,
+      });
       expect(result.category).toBe(category);
       expect(result.applied).toBe(false);
     }

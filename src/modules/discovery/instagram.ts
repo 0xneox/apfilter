@@ -38,7 +38,7 @@ interface MetaMediaListResponse {
 
 interface MetaHashtagSearchResponse {
   data?: Array<{ id: string }>;
-  error?: { message?: string };
+  error?: { message?: string; code?: number };
 }
 
 /**
@@ -95,11 +95,32 @@ export class InstagramDiscoveryProvider implements DiscoveryProvider {
     const tagRes = await fetch(hashtagSearchUrl.toString(), { cache: "no-store" });
     const tagJson = (await tagRes.json()) as MetaHashtagSearchResponse;
 
-    if (!tagRes.ok || tagJson.error) {
+    if (tagJson.error) {
+      // Meta returns code 24 ("The requested resource does not exist") when the
+      // sanitized hashtag has no data. A multi-word query such as "Acharya
+      // Prashant scam" collapses to #acharyaprashantscam, which simply does not
+      // exist — that is a "no results" outcome, not an infrastructure failure.
+      // Returning empty keeps the rest of the scan from being marked failed.
+      if (
+        tagJson.error.code === 24 ||
+        /does not exist/i.test(tagJson.error.message ?? "")
+      ) {
+        logger.debug("Instagram hashtag does not exist; skipping", {
+          hashtag: sanitizedTag,
+        });
+        return { candidates: [], nextPageToken: null, quotaUnitsUsed: 1 };
+      }
       throw new AppError(
-        tagJson.error?.message ?? `Meta hashtag search returned HTTP ${tagRes.status}`,
+        tagJson.error.message ?? `Meta hashtag search returned HTTP ${tagRes.status}`,
         { code: "META_API_ERROR", statusCode: tagRes.status },
       );
+    }
+
+    if (!tagRes.ok) {
+      throw new AppError(`Meta hashtag search returned HTTP ${tagRes.status}`, {
+        code: "META_API_ERROR",
+        statusCode: tagRes.status,
+      });
     }
 
     const hashtagId = tagJson.data?.[0]?.id;

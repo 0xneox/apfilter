@@ -179,8 +179,10 @@ there — the sink is a no-op and everything goes to the platform's log stream.
 events are captured automatically:
 
 - the worker reports cycle failures and startup crashes with full stack traces,
-- the Next.js console reports server/route errors via `src/instrumentation.ts`,
-- every logger `.error(...)` record is forwarded as a tagged Sentry message.
+- every logger `.error(...)` record (in the worker **and** in the console's
+  server routes) is forwarded as a tagged Sentry message,
+- Sentry self-initializes on the first error using the Node runtime only, so it
+  stays out of the browser/edge bundles.
 
 `GET /api/health` reports `sentryConfigured: true` once the DSN is picked up.
 

@@ -39,6 +39,28 @@ describe("URL parsing and deduplication", () => {
     expect(post.canonicalUrl).toBe("https://www.instagram.com/p/AbCdEf12345/");
   });
 
+  it("parses Facebook watch, page video, reel, and fb.watch URLs", () => {
+    const watch = parseVideoUrl("https://www.facebook.com/watch/?v=123456789012345");
+    expect(watch.platform).toBe("facebook");
+    expect(watch.platformVideoId).toBe("123456789012345");
+    expect(watch.isShort).toBe(false);
+    expect(watch.normalizedUrl).toBe("https://www.facebook.com/watch/?v=123456789012345");
+
+    const pageVideo = parseVideoUrl("https://m.facebook.com/somepage/videos/987654321098765/");
+    expect(pageVideo.platform).toBe("facebook");
+    expect(pageVideo.platformVideoId).toBe("987654321098765");
+
+    const reel = parseVideoUrl("https://www.facebook.com/reel/456789123456789/");
+    expect(reel.platform).toBe("facebook");
+    expect(reel.isShort).toBe(true);
+    expect(reel.canonicalUrl).toBe("https://www.facebook.com/reel/456789123456789");
+    expect(reel.normalizedUrl).toBe("https://www.facebook.com/watch/?v=456789123456789");
+
+    const short = parseVideoUrl("https://fb.watch/AbCdEf123/");
+    expect(short.platform).toBe("facebook");
+    expect(short.platformVideoId).toBe("AbCdEf123");
+  });
+
   it("parses ISO-8601 YouTube durations and computes perceptual hash hamming distance", () => {
     expect(parseIsoDurationToSeconds("PT45S")).toBe(45);
     expect(parseIsoDurationToSeconds("PT2M10S")).toBe(130);

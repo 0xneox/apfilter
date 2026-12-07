@@ -6,7 +6,7 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[];
 
-export type SourcePlatform = "youtube" | "instagram" | "manual";
+export type SourcePlatform = "youtube" | "instagram" | "facebook" | "manual";
 
 export type AccessMethod =
   | "youtube_data_api"

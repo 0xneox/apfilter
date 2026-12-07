@@ -52,7 +52,7 @@ export interface TrackerImportSummary {
 
 const ABSOLUTE_URL_PATTERN = /https?:\/\/[^\s"'<>|]+/gi;
 const BARE_DOMAIN_PATTERN =
-  /(?:^|[\s,;])((?:www\.|m\.)?(?:youtube\.com|youtu\.be|instagram\.com)\/[^\s"'<>|,;]+)/gi;
+  /(?:^|[\s,;])((?:www\.|m\.)?(?:youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch)\/[^\s"'<>|,;]+)/gi;
 
 // A column is treated as a link column when its header looks link-ish but not
 // like an incidental title/metric/lifecycle column.

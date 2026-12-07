@@ -2,6 +2,7 @@ import { ProviderNotImplementedError } from "@/lib/errors";
 import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
 import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
 import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
+import { FacebookDiscoveryProvider } from "@/modules/discovery/facebook";
 import { InstagramDiscoveryProvider } from "@/modules/discovery/instagram";
 import { YouTubeDiscoveryProvider } from "@/modules/discovery/youtube";
 import { FfmpegMediaExtractionProvider } from "@/modules/extraction/ffmpeg-extractor";
@@ -164,6 +165,7 @@ export function createDefaultProviderRegistry(): ProviderRegistry {
   return new ProviderRegistry()
     .registerDiscovery(new YouTubeDiscoveryProvider())
     .registerDiscovery(new InstagramDiscoveryProvider())
+    .registerDiscovery(new FacebookDiscoveryProvider())
     .registerExtraction(new FfmpegMediaExtractionProvider(), true)
     .registerTranscription(new SarvamTranscriptionProvider(), true)
     .registerTranscription(new OpenAIWhisperTranscriptionProvider(), false)

@@ -3,6 +3,7 @@ import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import type { Json } from "@/lib/supabase/types";
 import { parseVideoUrl } from "@/modules/dedup/url";
+import { FacebookDiscoveryProvider } from "@/modules/discovery/facebook";
 import { InstagramDiscoveryProvider } from "@/modules/discovery/instagram";
 import { YouTubeDiscoveryProvider } from "@/modules/discovery/youtube";
 import type { DiscoveredVideoCandidate } from "@/modules/providers/discovery";
@@ -319,6 +320,19 @@ export async function submitManualVideoUrl(options: {
       }
     } catch (error) {
       logger.warn("Instagram oEmbed lookup fell back to manual intake", {
+        url: parsed.canonicalUrl,
+        error: error instanceof Error ? error.message : "unknown",
+      });
+    }
+  } else if (parsed.platform === "facebook") {
+    try {
+      const fb = new FacebookDiscoveryProvider();
+      const health = await fb.healthCheck();
+      if (health.ready) {
+        candidate = await fb.getVideoByUrl(parsed.canonicalUrl);
+      }
+    } catch (error) {
+      logger.warn("Facebook oEmbed lookup fell back to manual intake", {
         url: parsed.canonicalUrl,
         error: error instanceof Error ? error.message : "unknown",
       });

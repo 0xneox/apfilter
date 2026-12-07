@@ -12,6 +12,8 @@ export type SeverityTier = (typeof SeverityTierValues)[number];
 export type SeverityFilter =
   | "all"
   | "high_and_teasing"
+  // Actionable-only default: defamation + critical commentary, excluding low-signal trolls/memes.
+  | "high_risk_and_criticism"
   | SeverityTier;
 
 const HIGH_RISK_CATEGORIES = new Set<string>([
@@ -52,6 +54,9 @@ export function matchesSeverityFilter(
   if (!filter || filter === "all") return true;
   if (filter === "high_and_teasing") {
     return tier === "HIGH_RISK_DEFAMATION" || tier === "TEASING_HARASSMENT";
+  }
+  if (filter === "high_risk_and_criticism") {
+    return tier === "HIGH_RISK_DEFAMATION" || tier === "CRITICAL_OPINION";
   }
   return tier === filter;
 }

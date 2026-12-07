@@ -91,6 +91,13 @@ describe("semantic search, severity triage & precision evaluation (Batch C)", ()
     expect(matchesSeverityFilter("HIGH_RISK_DEFAMATION", "high_and_teasing")).toBe(true);
     expect(matchesSeverityFilter("TEASING_HARASSMENT", "high_and_teasing")).toBe(true);
     expect(matchesSeverityFilter("CRITICAL_OPINION", "high_and_teasing")).toBe(false);
+
+    // Actionable-only default: defamation + critical commentary, hiding trolls/memes.
+    expect(matchesSeverityFilter("HIGH_RISK_DEFAMATION", "high_risk_and_criticism")).toBe(true);
+    expect(matchesSeverityFilter("CRITICAL_OPINION", "high_risk_and_criticism")).toBe(true);
+    expect(matchesSeverityFilter("TEASING_HARASSMENT", "high_risk_and_criticism")).toBe(false);
+    expect(matchesSeverityFilter("NON_ADVERSE", "high_risk_and_criticism")).toBe(false);
+
     expect(formatSeverityTierLabel("TEASING_HARASSMENT")).toContain("Troll / Meme");
 
     const v1 = makeVideo("v-reclassified");

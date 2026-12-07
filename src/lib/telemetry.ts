@@ -49,6 +49,7 @@ export function captureException(
   error: unknown,
   context?: Record<string, unknown>,
 ): void {
+  initTelemetry();
   if (!enabled) return;
   try {
     Sentry.withScope((scope) => {
@@ -78,7 +79,9 @@ export interface TelemetryLogRecord {
  * tagged with the originating module. Non-error levels are ignored.
  */
 export function captureLogRecord(record: TelemetryLogRecord): void {
-  if (!enabled || record.level !== "error") return;
+  if (record.level !== "error") return;
+  initTelemetry();
+  if (!enabled) return;
   try {
     Sentry.withScope((scope) => {
       scope.setLevel("error");

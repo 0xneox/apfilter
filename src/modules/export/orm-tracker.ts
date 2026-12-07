@@ -65,6 +65,8 @@ function formatPlatformLabel(platform: string): string {
       return "Youtube";
     case "instagram":
       return "Instagram";
+    case "facebook":
+      return "Facebook";
     default:
       return "Manual";
   }

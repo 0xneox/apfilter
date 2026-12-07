@@ -3,6 +3,7 @@ import { ProviderNotConfiguredError } from "@/lib/errors";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import type { Json } from "@/lib/supabase/types";
+import { applyLowEvidenceGate } from "@/modules/classification/evidence-gate";
 import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
 import { applyStanceHarmGate } from "@/modules/classification/harm-gate";
 import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
@@ -497,6 +498,24 @@ export async function analyzeDiscoveredVideo(
     if (harmGate.applied) {
       classification.output.category = harmGate.category;
       classification.output.reasoning = `${classification.output.reasoning} [${harmGate.reason}]`;
+    }
+
+    // Guardrail: metadata-only evidence. When neither a speech transcript nor any
+    // extracted video frames exist, we never saw the actual content, so an adverse
+    // label would rest on the title/description/thumbnail alone (e.g. clickbait over
+    // unrelated footage). Downgrade to UNCERTAIN so a human reviews it.
+    const lowEvidenceGate = applyLowEvidenceGate({
+      category: classification.output.category,
+      hasTranscript: transcriptText.trim().length > 0,
+      hasFrames: assets.some((a) => a.asset_type === "frame"),
+    });
+    if (lowEvidenceGate.applied) {
+      classification.output.category = lowEvidenceGate.category;
+      classification.output.categoryConfidence = Math.min(
+        classification.output.categoryConfidence,
+        0.5,
+      );
+      classification.output.reasoning = `${classification.output.reasoning} [${lowEvidenceGate.reason}]`;
     }
 
     // 4. Generate semantic embedding if supported

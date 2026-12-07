@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SourcePlatformSchema = z.enum(["youtube", "instagram", "manual"]);
+export const SourcePlatformSchema = z.enum(["youtube", "instagram", "facebook", "manual"]);
 export type SourcePlatform = z.infer<typeof SourcePlatformSchema>;
 
 export const AccessMethodSchema = z.enum([

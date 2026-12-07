@@ -82,6 +82,7 @@ export default async function DiscoveriesPage({
   const validSeverities = new Set<string>([
     "all",
     "high_and_teasing",
+    "high_risk_and_criticism",
     ...SeverityTierValues,
   ]);
   const validStatuses = new Set<string>(["all", "analyzed", "pending", "failed"]);
@@ -95,18 +96,20 @@ export default async function DiscoveriesPage({
     Boolean(params.status && params.status !== "all") ||
     Boolean(params.q?.trim()) ||
     params.adverseOnly !== undefined;
-  // Default Intelligence Feed to actionable defamation + serious troll videos unless user explicitly picks All/Pending
+  // Default Intelligence Feed to actionable defamation + critical commentary,
+  // hiding low-signal trolls/memes unless the user explicitly opts in.
   const severity: SeverityFilter =
     params.severity && validSeverities.has(params.severity)
       ? (params.severity as SeverityFilter)
       : hasExplicitFilter
         ? "all"
-        : "high_and_teasing";
+        : "high_risk_and_criticism";
   const mode: SearchMode =
     params.mode === "semantic" || params.mode === "hybrid" ? params.mode : "keyword";
   const adverseOnly =
     params.adverseOnly === "true" ||
     severity === "high_and_teasing" ||
+    severity === "high_risk_and_criticism" ||
     severity === "HIGH_RISK_DEFAMATION" ||
     severity === "TEASING_HARASSMENT";
   const includeOfficial = params.includeOfficial === "true";
@@ -217,10 +220,11 @@ export default async function DiscoveriesPage({
             defaultValue={severity}
             className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
           >
-            <option value="high_and_teasing">Serious Trolls &amp; Defamation Only (Default)</option>
+            <option value="high_risk_and_criticism">Defamation &amp; Critical Commentary (Default)</option>
             <option value="HIGH_RISK_DEFAMATION">High Risk Defamation (Attack / Allegation / Misleading)</option>
-            <option value="TEASING_HARASSMENT">Serious Trolls / Memes</option>
             <option value="CRITICAL_OPINION">Critical Commentary</option>
+            <option value="high_and_teasing">Defamation + Serious Trolls / Memes</option>
+            <option value="TEASING_HARASSMENT">Serious Trolls / Memes</option>
             <option value="all">All Videos (incl. Neutral, Positive &amp; Pending)</option>
           </select>
         </div>
@@ -237,6 +241,7 @@ export default async function DiscoveriesPage({
             <option value="all">All Platforms</option>
             <option value="youtube">YouTube</option>
             <option value="instagram">Instagram</option>
+            <option value="facebook">Facebook</option>
             <option value="manual">Manual URL</option>
           </select>
         </div>
@@ -283,7 +288,7 @@ export default async function DiscoveriesPage({
             defaultChecked={adverseOnly}
             className="rounded border-slate-600 bg-slate-900"
           />
-          Trolls / Memes / Adverse Only
+          Adverse Only (exclude Neutral / Positive)
         </label>
 
         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-400">
