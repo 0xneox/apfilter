@@ -8,7 +8,7 @@ ENV_DIR="/etc/rie"
 LOG_DIR="/var/log/rie"
 EXPORT_DIR="/var/lib/rie/exports"
 SERVICE_USER="rie"
-NODE_MAJOR="20"
+NODE_MAJOR="22"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Please run as root (sudo bash deploy/setup-vm.sh)" >&2
@@ -45,6 +45,9 @@ if [[ ! -f "${APP_DIR}/package.json" ]]; then
   echo ""
 else
   echo "==> Installing dependencies in ${APP_DIR}"
+  # The documented clone step runs as root, so ${APP_DIR} is root-owned and the
+  # unprivileged service user cannot create node_modules. Hand it over first.
+  chown -R "${SERVICE_USER}:${SERVICE_USER}" "${APP_DIR}"
   cd "${APP_DIR}"
   sudo -u "${SERVICE_USER}" npm ci
   sudo -u "${SERVICE_USER}" npm run typecheck

@@ -74,7 +74,7 @@ sudo git clone <REPO_URL> /opt/apfilter
 sudo bash /opt/apfilter/deploy/setup-vm.sh
 ```
 
-[`deploy/setup-vm.sh`](./setup-vm.sh) installs `ffmpeg`, Node 20, creates the
+[`deploy/setup-vm.sh`](./setup-vm.sh) installs `ffmpeg`, Node 22, creates the
 unprivileged `rie` user, makes `/var/log/rie` and `/var/lib/rie/exports`, runs
 `npm ci`, and installs the systemd unit.
 
