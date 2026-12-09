@@ -83,6 +83,12 @@ export type RemovalCaseStatus =
   | "COUNTER_NOTICE"
   | "CLOSED";
 
+export type AppRole = "admin" | "reviewer";
+
+export type ClientStatus = "active" | "paused" | "archived";
+
+export type JobStatus = "pending" | "running" | "done" | "failed" | "dead" | "cancelled";
+
 export interface Database {
   public: {
     Tables: {
@@ -97,6 +103,7 @@ export interface Database {
           disambiguation_notes: string;
           is_active: boolean;
           metadata: Json;
+          client_id: string;
           created_at: string;
           updated_at: string;
         };
@@ -110,6 +117,7 @@ export interface Database {
           disambiguation_notes?: string;
           is_active?: boolean;
           metadata?: Json;
+          client_id: string;
           created_at?: string;
           updated_at?: string;
         };
@@ -123,6 +131,7 @@ export interface Database {
           disambiguation_notes?: string;
           is_active?: boolean;
           metadata?: Json;
+          client_id?: string;
           created_at?: string;
           updated_at?: string;
         };
@@ -686,6 +695,240 @@ export interface Database {
         };
         Relationships: [];
       };
+      clients: {
+        Row: {
+          id: string;
+          slug: string;
+          name: string;
+          status: ClientStatus;
+          categories: string[];
+          platforms: string[];
+          languages: string[];
+          retention_days: number | null;
+          max_searches: number | null;
+          max_scans_per_day: number | null;
+          monthly_spend_cap_cents: number | null;
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          slug: string;
+          name: string;
+          status?: ClientStatus;
+          categories?: string[];
+          platforms?: string[];
+          languages?: string[];
+          retention_days?: number | null;
+          max_searches?: number | null;
+          max_scans_per_day?: number | null;
+          monthly_spend_cap_cents?: number | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          slug?: string;
+          name?: string;
+          status?: ClientStatus;
+          categories?: string[];
+          platforms?: string[];
+          languages?: string[];
+          retention_days?: number | null;
+          max_searches?: number | null;
+          max_scans_per_day?: number | null;
+          monthly_spend_cap_cents?: number | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      app_users: {
+        Row: {
+          id: string;
+          email: string | null;
+          full_name: string | null;
+          role: AppRole;
+          is_active: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id: string;
+          email?: string | null;
+          full_name?: string | null;
+          role?: AppRole;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          email?: string | null;
+          full_name?: string | null;
+          role?: AppRole;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      user_client_assignments: {
+        Row: {
+          id: string;
+          user_id: string;
+          client_id: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          client_id: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          client_id?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      audit_events: {
+        Row: {
+          id: number;
+          client_id: string | null;
+          actor_id: string | null;
+          action: string;
+          entity_type: string | null;
+          entity_id: string | null;
+          detail: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: number;
+          client_id?: string | null;
+          actor_id?: string | null;
+          action: string;
+          entity_type?: string | null;
+          entity_id?: string | null;
+          detail?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: number;
+          client_id?: string | null;
+          actor_id?: string | null;
+          action?: string;
+          entity_type?: string | null;
+          entity_id?: string | null;
+          detail?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      protected_entity: {
+        Row: {
+          id: string;
+          client_id: string;
+          name: string;
+          entity_type: string;
+          aliases: string[];
+          handles: Json;
+          official_accounts: Json;
+          is_primary: boolean;
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          name: string;
+          entity_type?: string;
+          aliases?: string[];
+          handles?: Json;
+          official_accounts?: Json;
+          is_primary?: boolean;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          name?: string;
+          entity_type?: string;
+          aliases?: string[];
+          handles?: Json;
+          official_accounts?: Json;
+          is_primary?: boolean;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      job_queue: {
+        Row: {
+          id: number;
+          client_id: string | null;
+          queue: string;
+          job_type: string;
+          payload: Json;
+          status: JobStatus;
+          priority: number;
+          attempts: number;
+          max_attempts: number;
+          run_after: string;
+          locked_at: string | null;
+          locked_by: string | null;
+          last_error: string | null;
+          result: Json | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: number;
+          client_id?: string | null;
+          queue: string;
+          job_type: string;
+          payload?: Json;
+          status?: JobStatus;
+          priority?: number;
+          attempts?: number;
+          max_attempts?: number;
+          run_after?: string;
+          locked_at?: string | null;
+          locked_by?: string | null;
+          last_error?: string | null;
+          result?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: number;
+          client_id?: string | null;
+          queue?: string;
+          job_type?: string;
+          payload?: Json;
+          status?: JobStatus;
+          priority?: number;
+          attempts?: number;
+          max_attempts?: number;
+          run_after?: string;
+          locked_at?: string | null;
+          locked_by?: string | null;
+          last_error?: string | null;
+          result?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -715,6 +958,31 @@ export interface Database {
           rank: number;
         }>;
       };
+      claim_jobs: {
+        Args: {
+          p_queue: string;
+          p_limit?: number;
+          p_worker?: string;
+        };
+        Returns: Array<{
+          id: number;
+          client_id: string | null;
+          queue: string;
+          job_type: string;
+          payload: Json;
+          status: JobStatus;
+          priority: number;
+          attempts: number;
+          max_attempts: number;
+          run_after: string;
+          locked_at: string | null;
+          locked_by: string | null;
+          last_error: string | null;
+          result: Json | null;
+          created_at: string;
+          updated_at: string;
+        }>;
+      };
     };
     Enums: {
       source_platform: SourcePlatform;
@@ -727,6 +995,9 @@ export interface Database {
       evidence_type: EvidenceType;
       review_decision: ReviewDecision;
       removal_case_status: RemovalCaseStatus;
+      app_role: AppRole;
+      client_status: ClientStatus;
+      job_status: JobStatus;
     };
     CompositeTypes: Record<string, never>;
   };

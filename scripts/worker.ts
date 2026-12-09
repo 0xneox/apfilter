@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { getServerEnv } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { captureException, initTelemetry } from "@/lib/telemetry";
 import { runMonitoringCycle } from "@/modules/monitoring/runner";
+import { processQueueOnce } from "@/modules/queue/consumer";
 
 const logger = createLogger("worker-daemon");
 
@@ -46,6 +48,9 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 async function main(): Promise<void> {
   loadEnvFiles();
   const telemetryEnabled = initTelemetry();
+
+  const admin = createAdminSupabaseClient();
+  const workerId = `worker-${process.pid}`;
 
   const once = process.argv.includes("--once");
   const env = getServerEnv();
@@ -95,6 +100,21 @@ async function main(): Promise<void> {
         error: error instanceof Error ? error.message : "unknown",
       });
       captureException(error, { phase: "monitoring_cycle" });
+      if (once) {
+        process.exitCode = 1;
+      }
+    }
+
+    try {
+      const queueSummary = await processQueueOnce(admin, { workerId, limitPerQueue: 5 });
+      if (queueSummary.processed > 0) {
+        logger.info("Processed background jobs", { ...queueSummary });
+      }
+    } catch (error) {
+      logger.error("Queue drain failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      captureException(error, { phase: "queue_drain" });
       if (once) {
         process.exitCode = 1;
       }
