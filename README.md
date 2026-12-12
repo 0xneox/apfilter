@@ -6,8 +6,8 @@ Apfilter is a multi-tenant reputation monitoring application built with Next.js,
 
 The implementation for Sprints 0–7 is in the repository, but it has not yet been fully verified against a staging database and live providers. As of Dec 12, 2026:
 
-- The local automated suite (227 tests), TypeScript typecheck, production build, and ESLint CLI completed successfully.
-- A read-only browser smoke test loaded the dashboard, connectors, discoveries, review, reports, and scan-setup pages. An admin-only search operation returned `403 Admin role required` for the current browser account, so the end-to-end create-search/scan flow remains unverified.
+- The local automated suite (229 tests), TypeScript typecheck, production build, and ESLint CLI completed successfully.
+- A browser smoke test loaded the dashboard, connectors, discoveries, review, reports, and scan-setup pages; the scan setup also had no horizontal overflow at a 390px viewport. The staging test accounts are now admins. Duplicate search names return an actionable `409` conflict; a full provider-backed scan has not yet been run.
 - A visible smoke test found that suggested Hindi/Latin transliterations can be inaccurate. Review generated variants before activating searches.
 - Database RLS/quota tests and real provider-backed scans still need to be run in an authorized staging environment. Email/SMS OTP delivery is not configured.
 

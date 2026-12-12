@@ -11,11 +11,37 @@ import {
   buildSearchQueryTexts,
   buildSearchRow,
   buildVariantPreview,
+  searchNameConflictError,
 } from "@/modules/search/service";
 import { listSearchTemplates } from "@/modules/search/templates";
 import { generateVariants, hashtagVariants, spacingVariants } from "@/modules/search/variants";
 
 const CLIENT_ID = "11111111-1111-1111-1111-111111111111";
+
+describe("search creation errors", () => {
+  it("maps duplicate client search names to an actionable conflict", () => {
+    const error = searchNameConflictError({
+      code: "23505",
+      message: 'duplicate key value violates unique constraint "uq_search_client_name"',
+    });
+
+    expect(error).toMatchObject({
+      code: "SEARCH_NAME_CONFLICT",
+      statusCode: 409,
+      message: "A search with this name already exists for this client. Choose a different name.",
+    });
+  });
+
+  it("does not map unrelated unique constraints to a name conflict", () => {
+    expect(
+      searchNameConflictError({
+        code: "23505",
+        message: 'duplicate key value violates unique constraint "uq_other"',
+      }),
+    ).toBeNull();
+    expect(searchNameConflictError({ code: "08006", message: "connection failed" })).toBeNull();
+  });
+});
 
 describe("boolean query (SC-2)", () => {
   it("parses explicit AND / OR / NOT and grouping", () => {

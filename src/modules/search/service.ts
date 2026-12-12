@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { AppError } from "@/lib/errors";
 import type { Database, Json } from "@/lib/supabase/types";
 import { collectTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
 import type { CreateSearchInput, UpdateSearchInput } from "@/modules/search/schema";
@@ -9,6 +10,21 @@ type SearchInsert = Database["public"]["Tables"]["search"]["Insert"];
 type SearchUpdate = Database["public"]["Tables"]["search"]["Update"];
 
 export type VariantPreview = Record<string, string[]>;
+
+export function searchNameConflictError(error: {
+  code?: string;
+  message?: string;
+}): AppError | null {
+  if (error.code !== "23505" || !error.message?.includes("uq_search_client_name")) {
+    return null;
+  }
+
+  return new AppError("A search with this name already exists for this client. Choose a different name.", {
+    code: "SEARCH_NAME_CONFLICT",
+    statusCode: 409,
+    cause: error,
+  });
+}
 
 /**
  * Preview the variant suggestions for a keyword expression (SC-3). Existing
@@ -117,7 +133,12 @@ export async function createSearch(
     .insert(buildSearchRow(input))
     .select("*")
     .single();
-  if (error || !data) throw new Error(error?.message ?? "Failed to create search");
+  if (error) {
+    const conflict = searchNameConflictError(error);
+    if (conflict) throw conflict;
+    throw new Error(error.message);
+  }
+  if (!data) throw new Error("Failed to create search");
   return data;
 }
 

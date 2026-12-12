@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { AppError } from "@/lib/errors";
 import { getApiActor, isAdmin } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
 import { recordAuditEvent } from "@/modules/audit/service";
@@ -71,6 +72,9 @@ export async function POST(request: Request) {
     const quotaResponse = clientQuotaErrorResponse(error);
     if (quotaResponse) {
       return NextResponse.json({ error: quotaResponse.error }, { status: quotaResponse.status });
+    }
+    if (error instanceof AppError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
     }
     return NextResponse.json({ error: message }, { status: 500 });
   }
