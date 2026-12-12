@@ -1,48 +1,197 @@
 import { z } from "zod";
+import { AppError } from "@/lib/errors";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
-import type { Json } from "@/lib/supabase/types";
+import type { Database, Json } from "@/lib/supabase/types";
+import { slugify } from "@/modules/clients/service";
+import {
+  isConnectorEnabled,
+  loadConnectorConfigs,
+  resolveRateLimitPerMinute,
+  type ConnectorConfigRow,
+} from "@/modules/connectors/config";
+import { TokenBucketRateLimiter } from "@/modules/connectors/rate-limit";
+import { getConnector } from "@/modules/connectors/registry";
 import { parseVideoUrl } from "@/modules/dedup/url";
-import { FacebookDiscoveryProvider } from "@/modules/discovery/facebook";
-import { InstagramDiscoveryProvider } from "@/modules/discovery/instagram";
-import { YouTubeDiscoveryProvider } from "@/modules/discovery/youtube";
+import { enqueueJob, type EnqueueJobInput } from "@/modules/queue/service";
 import type { DiscoveredVideoCandidate } from "@/modules/providers/discovery";
 import { SourcePlatformSchema, type SourcePlatform } from "@/modules/providers/types";
+import { buildSearchQueryTexts } from "@/modules/search/service";
 import { isOfficialChannel } from "@/modules/targets/official-channels";
 
 const logger = createLogger("discovery-service");
 
-export const StartScanInputSchema = z.object({
-  targetId: z.string().uuid(),
-  platform: SourcePlatformSchema.default("youtube"),
-  maxResultsPerQuery: z.number().int().min(1).max(25).default(10),
-});
+type SearchConfigRow = Pick<
+  Database["public"]["Tables"]["search"]["Row"],
+  "id" | "client_id" | "keywords" | "approved_variants"
+>;
+
+/** A single unit of work in a scan: one query string to fetch with. */
+interface PlannedQuery {
+  /** Legacy search_queries row to stamp last_run_at on, when this came from one. */
+  rowId: string | null;
+  text: string;
+  includeShorts: boolean;
+  lastRunAt: string | null;
+}
+
+export function buildExtractionJobInput(input: {
+  contentItemId: string;
+  searchId: string | null;
+  clientId: string | null;
+  scanRunId: string | null;
+}): EnqueueJobInput | null {
+  if (!input.searchId) return null;
+  return {
+    queue: "extract",
+    jobType: "extract.media",
+    clientId: input.clientId,
+    payload: {
+      contentItemId: input.contentItemId,
+      searchId: input.searchId,
+      scanRunId: input.scanRunId,
+    },
+  };
+}
+
+/**
+ * Ensure a client has a target row to hang discovered content off. Legacy
+ * targets pre-date the Client/ProtectedEntity split; a client created through
+ * Sprint 1 config has none yet, so provision a minimal one on first scan.
+ */
+export async function ensureClientTarget(
+  admin: ReturnType<typeof createAdminSupabaseClient>,
+  clientId: string,
+): Promise<string> {
+  const { data: existing } = await admin
+    .from("targets")
+    .select("id")
+    .eq("client_id", clientId)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (existing) return existing.id;
+
+  const { data: client } = await admin
+    .from("clients")
+    .select("name, slug")
+    .eq("id", clientId)
+    .maybeSingle();
+
+  const baseSlug = client?.slug ?? slugify(client?.name ?? "client");
+  const { data: created, error } = await admin
+    .from("targets")
+    .insert({
+      slug: `${baseSlug || "client"}-scan`,
+      primary_name: client?.name ?? "Client",
+      client_id: clientId,
+      is_active: true,
+    })
+    .select("id")
+    .single();
+  if (error || !created) {
+    throw new Error(error?.message ?? "Failed to provision a target for the client.");
+  }
+  return created.id;
+}
+
+export const StartScanInputSchema = z
+  .object({
+    /** Start from a Search config (Sprint 3 golden path) or a legacy target. */
+    searchId: z.string().uuid().optional(),
+    targetId: z.string().uuid().optional(),
+    platform: SourcePlatformSchema.default("youtube"),
+    maxResultsPerQuery: z.number().int().min(1).max(25).default(10),
+  })
+  .refine((value) => Boolean(value.searchId || value.targetId), {
+    message: "A searchId or targetId is required to start a scan",
+    path: ["searchId"],
+  });
 
 export const ManualIntakeInputSchema = z.object({
   targetId: z.string().uuid(),
   url: z.string().url("Please enter a valid video URL"),
   title: z.string().trim().max(300).optional(),
   notes: z.string().trim().max(2000).optional(),
+  /** Optional Search to attribute the pasted link to (SN-4/SN-6). */
+  searchId: z.string().uuid().optional(),
 });
 
 export interface ScanExecutionSummary {
   scanRunId: string;
   platform: SourcePlatform;
-  status: "completed" | "partial_failure" | "failed";
+  status: "completed" | "partial_failure" | "failed" | "cancelled";
   queriesExecuted: number;
+  /** Candidates fetched from the platform before de-duplication (SN-3). */
+  itemsFetched: number;
+  /** Newly stored content items (SN-3). */
+  newMatches: number;
   videosDiscovered: number;
   duplicatesSkipped: number;
+  /** API units / cost consumed (SN-3). */
+  costUnits: number;
   quotaUnitsUsed: number;
   errors: Array<{ query: string; message: string }>;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Wait for a platform token, up to maxWaitMs, then throw. */
+async function acquireConnectorSlot(
+  limiter: TokenBucketRateLimiter,
+  platform: string,
+  maxWaitMs = 60_000,
+): Promise<void> {
+  let waited = 0;
+  while (!limiter.tryAcquire(platform)) {
+    const wait = Math.min(limiter.msUntilNextSlot(platform), 1_000);
+    if (waited + wait > maxWaitMs) {
+      throw new AppError(`Rate limit reached for platform "${platform}".`, {
+        code: "RATE_LIMITED",
+        statusCode: 429,
+      });
+    }
+    await sleep(wait);
+    waited += wait;
+  }
+}
+
+/** Upsert the (content item, search) link so a shared item is linked to each search (SN-4). */
+async function linkContentItemToSearch(
+  supabase: ReturnType<typeof createAdminSupabaseClient>,
+  options: { contentItemId: string; searchId: string; scanRunId: string | null },
+): Promise<void> {
+  const { error } = await supabase.from("content_item_search").upsert(
+    {
+      content_item_id: options.contentItemId,
+      search_id: options.searchId,
+      scan_run_id: options.scanRunId,
+      last_seen_at: new Date().toISOString(),
+    },
+    { onConflict: "content_item_id,search_id" },
+  );
+  if (error) {
+    logger.warn("Failed to link content item to search", {
+      contentItemId: options.contentItemId,
+      searchId: options.searchId,
+      error: error.message,
+    });
+  }
+}
+
 async function persistCandidateVideo(options: {
   targetId: string;
+  clientId: string | null;
   scanRunId: string | null;
+  searchId: string | null;
   candidate: DiscoveredVideoCandidate;
 }): Promise<{ id: string; inserted: boolean }> {
   const admin = createAdminSupabaseClient();
 
+  // SN-4: the same item is stored once. Reuse the existing row when the
+  // platform id already exists, and refresh its last-seen timestamp.
   const { data: existingByPlatformId } = await admin
     .from("discovered_videos")
     .select("id")
@@ -50,47 +199,66 @@ async function persistCandidateVideo(options: {
     .eq("platform_video_id", options.candidate.platformVideoId)
     .maybeSingle();
 
+  let itemId: string;
+  let inserted = false;
+
   if (existingByPlatformId) {
-    return { id: existingByPlatformId.id, inserted: false };
+    itemId = existingByPlatformId.id;
+    await admin
+      .from("discovered_videos")
+      .update({ last_seen_at: new Date().toISOString() })
+      .eq("id", itemId);
+  } else {
+    const { data: existingByUrl } = await admin
+      .from("discovered_videos")
+      .select("id")
+      .eq("normalized_url", options.candidate.normalizedUrl)
+      .limit(1)
+      .maybeSingle();
+
+    const { data: created, error } = await admin
+      .from("discovered_videos")
+      .insert({
+        target_id: options.targetId,
+        client_id: options.clientId,
+        scan_run_id: options.scanRunId,
+        platform: options.candidate.platform,
+        platform_video_id: options.candidate.platformVideoId,
+        canonical_url: options.candidate.canonicalUrl,
+        normalized_url: options.candidate.normalizedUrl,
+        access_method: options.candidate.accessMethod,
+        title: options.candidate.title,
+        description: options.candidate.description,
+        channel_id: options.candidate.channelId,
+        channel_name: options.candidate.channelName,
+        published_at: options.candidate.publishedAt,
+        duration_seconds: options.candidate.durationSeconds,
+        is_short: options.candidate.isShort,
+        language: options.candidate.language,
+        ingestion_status: "discovered",
+        duplicate_of_video_id: existingByUrl?.id ?? null,
+        raw_metadata: options.candidate.rawMetadata as Json,
+      })
+      .select("id")
+      .single();
+
+    if (error || !created) {
+      throw new Error(error?.message ?? "Failed to persist discovered video.");
+    }
+    itemId = created.id;
+    inserted = true;
   }
 
-  const { data: existingByUrl } = await admin
-    .from("discovered_videos")
-    .select("id")
-    .eq("normalized_url", options.candidate.normalizedUrl)
-    .limit(1)
-    .maybeSingle();
-
-  const { data: inserted, error } = await admin
-    .from("discovered_videos")
-    .insert({
-      target_id: options.targetId,
-      scan_run_id: options.scanRunId,
-      platform: options.candidate.platform,
-      platform_video_id: options.candidate.platformVideoId,
-      canonical_url: options.candidate.canonicalUrl,
-      normalized_url: options.candidate.normalizedUrl,
-      access_method: options.candidate.accessMethod,
-      title: options.candidate.title,
-      description: options.candidate.description,
-      channel_id: options.candidate.channelId,
-      channel_name: options.candidate.channelName,
-      published_at: options.candidate.publishedAt,
-      duration_seconds: options.candidate.durationSeconds,
-      is_short: options.candidate.isShort,
-      language: options.candidate.language,
-      ingestion_status: "discovered",
-      duplicate_of_video_id: existingByUrl?.id ?? null,
-      raw_metadata: options.candidate.rawMetadata as Json,
-    })
-    .select("id")
-    .single();
-
-  if (error || !inserted) {
-    throw new Error(error?.message ?? "Failed to persist discovered video.");
+  // Link the stored item to the search that found it (SN-4).
+  if (options.searchId) {
+    await linkContentItemToSearch(admin, {
+      contentItemId: itemId,
+      searchId: options.searchId,
+      scanRunId: options.scanRunId,
+    });
   }
 
-  return { id: inserted.id, inserted: true };
+  return { id: itemId, inserted };
 }
 
 export async function runDiscoveryScan(options: {
@@ -103,104 +271,202 @@ export async function runDiscoveryScan(options: {
   maxQueriesPerRun?: number;
   maxPages?: number;
   order?: "date" | "relevance";
+  /** Search (Sprint 1 config) to attribute the run and its items to (SN-4). */
+  searchId?: string | null;
+  /** Pre-created scan run to execute (Sprint 3: the API records the run on enqueue). */
+  scanRunId?: string | null;
 }): Promise<ScanExecutionSummary> {
   const admin = createAdminSupabaseClient();
 
-  let queryBuilder = admin
-    .from("search_queries")
-    .select("*")
-    .eq("target_id", options.targetId)
-    .eq("platform", options.platform)
-    .eq("is_enabled", true);
+  // Resolve the owning client so the run and its items are tenant-scoped.
+  const { data: target } = await admin
+    .from("targets")
+    .select("client_id")
+    .eq("id", options.targetId)
+    .maybeSingle();
+  const clientId = target?.client_id ?? null;
 
-  if (options.maxQueriesPerRun) {
-    // Rotate least-recently-run queries first so quota-capped scheduled scans cover every query fairly.
-    queryBuilder = queryBuilder
-      .order("last_run_at", { ascending: true, nullsFirst: true })
-      .order("priority", { ascending: true })
-      .limit(options.maxQueriesPerRun);
-  } else {
-    queryBuilder = queryBuilder.order("priority", { ascending: true });
+  // Attribute the run to an explicit search, else the client's active search.
+  let searchId = options.searchId ?? null;
+  let searchConfig: SearchConfigRow | null = null;
+  if (searchId) {
+    const { data } = await admin
+      .from("search")
+      .select("id, client_id, keywords, approved_variants")
+      .eq("id", searchId)
+      .maybeSingle();
+    searchConfig = data ?? null;
+  } else if (clientId) {
+    const { data: search } = await admin
+      .from("search")
+      .select("id, client_id, keywords, approved_variants")
+      .eq("client_id", clientId)
+      .eq("status", "active")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    searchId = search?.id ?? null;
+    searchConfig = search ?? null;
   }
 
-  const { data: queries, error: queryError } = await queryBuilder;
-
-  if (queryError) {
-    throw new Error(queryError.message);
+  // Honour the per-platform connector config (SN-2 pause, SN-7 rate/quota).
+  let connectorConfig: ConnectorConfigRow | null = null;
+  try {
+    const configs = await loadConnectorConfigs(admin);
+    connectorConfig = configs.get(options.platform) ?? null;
+  } catch (error) {
+    logger.warn("Connector config unavailable; defaulting to enabled", {
+      error: error instanceof Error ? error.message : "unknown",
+    });
   }
 
-  const { data: scanRun, error: scanCreateError } = await admin
-    .from("scan_runs")
-    .insert({
-      target_id: options.targetId,
-      platform: options.platform,
-      trigger_type: options.triggerType ?? "manual",
-      triggered_by: options.triggeredBy,
-      status: "running",
-      started_at: new Date().toISOString(),
-    })
-    .select("id")
-    .single();
-
-  if (scanCreateError || !scanRun) {
-    throw new Error(scanCreateError?.message ?? "Failed to create scan run.");
-  }
-
-  const provider =
-    options.platform === "youtube"
-      ? new YouTubeDiscoveryProvider()
-      : options.platform === "instagram"
-        ? new InstagramDiscoveryProvider()
-        : null;
-
-  if (!provider) {
+  // Reuse the run the API pre-recorded (so Screen B2 has a stable id to poll),
+  // else create one for callers that enqueue straight into the worker.
+  let scanRunId = options.scanRunId ?? null;
+  if (scanRunId) {
     await admin
       .from("scan_runs")
-      .update({
-        status: "failed",
-        error_message: `Platform "${options.platform}" does not support automated search.`,
-        completed_at: new Date().toISOString(),
+      .update({ status: "running", started_at: new Date().toISOString() })
+      .eq("id", scanRunId);
+  } else {
+    const { data: scanRun, error: scanCreateError } = await admin
+      .from("scan_runs")
+      .insert({
+        target_id: options.targetId,
+        client_id: clientId,
+        search_id: searchId,
+        platform: options.platform,
+        trigger_type: options.triggerType ?? "manual",
+        triggered_by: options.triggeredBy,
+        status: "running",
+        started_at: new Date().toISOString(),
       })
-      .eq("id", scanRun.id);
+      .select("id")
+      .single();
+    if (scanCreateError || !scanRun) {
+      throw new Error(scanCreateError?.message ?? "Failed to create scan run.");
+    }
+    scanRunId = scanRun.id;
+  }
 
+  // A paused connector stops only its own platform (exit criterion).
+  if (!isConnectorEnabled(connectorConfig)) {
+    const message = `Connector for platform "${options.platform}" is paused.`;
+    await admin
+      .from("scan_runs")
+      .update({ status: "cancelled", error_message: message, completed_at: new Date().toISOString() })
+      .eq("id", scanRunId);
     return {
-      scanRunId: scanRun.id,
+      scanRunId,
       platform: options.platform,
-      status: "failed",
+      status: "cancelled",
       queriesExecuted: 0,
+      itemsFetched: 0,
+      newMatches: 0,
       videosDiscovered: 0,
       duplicatesSkipped: 0,
+      costUnits: 0,
       quotaUnitsUsed: 0,
-      errors: [
-        {
-          query: "*",
-          message: `Platform "${options.platform}" does not support automated search.`,
-        },
-      ],
+      errors: [{ query: "*", message }],
     };
   }
 
+  const connector = getConnector(options.platform);
+
+  if (!connector || !connector.supports("searchPosts")) {
+    const message = `Platform "${options.platform}" does not support automated search.`;
+    await admin
+      .from("scan_runs")
+      .update({ status: "failed", error_message: message, completed_at: new Date().toISOString() })
+      .eq("id", scanRunId);
+
+    return {
+      scanRunId,
+      platform: options.platform,
+      status: "failed",
+      queriesExecuted: 0,
+      itemsFetched: 0,
+      newMatches: 0,
+      videosDiscovered: 0,
+      duplicatesSkipped: 0,
+      costUnits: 0,
+      quotaUnitsUsed: 0,
+      errors: [{ query: "*", message }],
+    };
+  }
+
+  // Plan the queries: a Search's terms + approved variants (Sprint 3), falling
+  // back to the legacy per-target search_queries rows.
+  let plan: PlannedQuery[];
+  if (searchConfig) {
+    plan = buildSearchQueryTexts(searchConfig).map((text) => ({
+      rowId: null,
+      text,
+      includeShorts: false,
+      lastRunAt: null,
+    }));
+    if (options.maxQueriesPerRun) plan = plan.slice(0, options.maxQueriesPerRun);
+  } else {
+    let queryBuilder = admin
+      .from("search_queries")
+      .select("*")
+      .eq("target_id", options.targetId)
+      .eq("platform", options.platform)
+      .eq("is_enabled", true);
+
+    if (options.maxQueriesPerRun) {
+      // Rotate least-recently-run queries first so quota-capped scheduled scans cover every query fairly.
+      queryBuilder = queryBuilder
+        .order("last_run_at", { ascending: true, nullsFirst: true })
+        .order("priority", { ascending: true })
+        .limit(options.maxQueriesPerRun);
+    } else {
+      queryBuilder = queryBuilder.order("priority", { ascending: true });
+    }
+
+    const { data: queries, error: queryError } = await queryBuilder;
+
+    if (queryError) {
+      throw new Error(queryError.message);
+    }
+
+    plan = (queries ?? []).map((row) => ({
+      rowId: row.id,
+      text: row.query_text,
+      includeShorts: row.include_shorts,
+      lastRunAt: row.last_run_at,
+    }));
+  }
+
+  const limiter = new TokenBucketRateLimiter((platform) =>
+    resolveRateLimitPerMinute(platform === options.platform ? connectorConfig : null),
+  );
+
   let queriesExecuted = 0;
-  let videosDiscovered = 0;
+  let itemsFetched = 0;
+  let newMatches = 0;
   let duplicatesSkipped = 0;
   let quotaUnitsUsed = 0;
   const errors: Array<{ query: string; message: string }> = [];
   const effectiveOrder = options.order ?? (options.incremental ? "date" : "relevance");
 
-  for (const queryRow of queries ?? []) {
+  for (const plannedQuery of plan) {
     queriesExecuted += 1;
     try {
       const publishedAfter =
-        options.incremental && queryRow.last_run_at
+        options.incremental && plannedQuery.lastRunAt
           ? new Date(
-              new Date(queryRow.last_run_at).getTime() - 15 * 60 * 1000,
+              new Date(plannedQuery.lastRunAt).getTime() - 15 * 60 * 1000,
             ).toISOString()
           : undefined;
 
-      const searchResult = await provider.searchVideos({
-        query: queryRow.query_text,
+      // Throttle to the platform's per-minute allowance (SN-2).
+      await acquireConnectorSlot(limiter, options.platform);
+
+      const searchResult = await connector.searchPosts({
+        query: plannedQuery.text,
         platform: options.platform,
-        includeShorts: queryRow.include_shorts,
+        includeShorts: plannedQuery.includeShorts,
         maxResults: options.maxResultsPerQuery,
         maxPages: options.maxPages ?? (options.incremental ? 2 : 1),
         order: effectiveOrder,
@@ -208,6 +474,7 @@ export async function runDiscoveryScan(options: {
       });
 
       quotaUnitsUsed += searchResult.quotaUnitsUsed;
+      itemsFetched += searchResult.candidates.length;
 
       for (const candidate of searchResult.candidates) {
         const rawMeta =
@@ -227,28 +494,40 @@ export async function runDiscoveryScan(options: {
 
         const saved = await persistCandidateVideo({
           targetId: options.targetId,
-          scanRunId: scanRun.id,
+          clientId,
+          scanRunId,
+          searchId,
           candidate,
         });
+        const extractionJob = buildExtractionJobInput({
+          contentItemId: saved.id,
+          searchId,
+          clientId,
+          scanRunId,
+        });
+        if (extractionJob) await enqueueJob(admin, extractionJob);
         if (saved.inserted) {
-          videosDiscovered += 1;
+          newMatches += 1;
         } else {
           duplicatesSkipped += 1;
         }
       }
 
-      await admin
-        .from("search_queries")
-        .update({ last_run_at: new Date().toISOString() })
-        .eq("id", queryRow.id);
+      // Only legacy search_queries rows carry a last-run stamp.
+      if (plannedQuery.rowId) {
+        await admin
+          .from("search_queries")
+          .update({ last_run_at: new Date().toISOString() })
+          .eq("id", plannedQuery.rowId);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Query execution failed";
       logger.warn("Discovery query failed", {
-        scanRunId: scanRun.id,
-        query: queryRow.query_text,
+        scanRunId,
+        query: plannedQuery.text,
         error: message,
       });
-      errors.push({ query: queryRow.query_text, message });
+      errors.push({ query: plannedQuery.text, message });
     }
   }
 
@@ -264,10 +543,14 @@ export async function runDiscoveryScan(options: {
     .update({
       status: finalStatus,
       queries_executed: queriesExecuted,
-      videos_discovered: videosDiscovered,
+      videos_discovered: newMatches,
+      items_fetched: itemsFetched,
+      new_matches: newMatches,
+      cost_units: quotaUnitsUsed,
       error_message:
         errors.length > 0 ? errors.map((e) => `${e.query}: ${e.message}`).join(" | ") : null,
       diagnostics: {
+        searchId,
         duplicatesSkipped,
         quotaUnitsUsed,
         order: effectiveOrder,
@@ -275,15 +558,18 @@ export async function runDiscoveryScan(options: {
       } as Json,
       completed_at: new Date().toISOString(),
     })
-    .eq("id", scanRun.id);
+    .eq("id", scanRunId);
 
   return {
-    scanRunId: scanRun.id,
+    scanRunId,
     platform: options.platform,
     status: finalStatus,
     queriesExecuted,
-    videosDiscovered,
+    itemsFetched,
+    newMatches,
+    videosDiscovered: newMatches,
     duplicatesSkipped,
+    costUnits: quotaUnitsUsed,
     quotaUnitsUsed,
     errors,
   };
@@ -294,48 +580,50 @@ export async function submitManualVideoUrl(options: {
   url: string;
   title?: string;
   notes?: string;
+  searchId?: string;
 }): Promise<{ id: string; inserted: boolean; candidate: DiscoveredVideoCandidate }> {
   const parsed = parseVideoUrl(options.url);
+  const admin = createAdminSupabaseClient();
+
+  const { data: target } = await admin
+    .from("targets")
+    .select("client_id")
+    .eq("id", options.targetId)
+    .maybeSingle();
+  const clientId = target?.client_id ?? null;
+
+  let searchId = options.searchId ?? null;
+  if (!searchId && clientId) {
+    const { data: search } = await admin
+      .from("search")
+      .select("id")
+      .eq("client_id", clientId)
+      .eq("status", "active")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    searchId = search?.id ?? null;
+  }
+
   let candidate: DiscoveredVideoCandidate | null = null;
 
-  if (parsed.platform === "youtube") {
-    try {
-      const yt = new YouTubeDiscoveryProvider();
-      const health = await yt.healthCheck();
-      if (health.ready) {
-        candidate = await yt.getVideoByUrl(parsed.canonicalUrl);
+  // Enrich the pasted link through its platform connector (SN-1/SN-6). Any
+  // failure falls back to the manual candidate so intake never blocks.
+  if (parsed.platform !== "manual") {
+    const connector = getConnector(parsed.platform);
+    if (connector && connector.supports("fetchPost")) {
+      try {
+        const health = await connector.healthCheck();
+        if (health.ready) {
+          candidate = await connector.fetchPost(parsed.canonicalUrl);
+        }
+      } catch (error) {
+        logger.warn("Manual intake metadata lookup fell back to manual candidate", {
+          platform: parsed.platform,
+          url: parsed.canonicalUrl,
+          error: error instanceof Error ? error.message : "unknown",
+        });
       }
-    } catch (error) {
-      logger.warn("YouTube metadata lookup fell back to manual intake", {
-        url: parsed.canonicalUrl,
-        error: error instanceof Error ? error.message : "unknown",
-      });
-    }
-  } else if (parsed.platform === "instagram") {
-    try {
-      const ig = new InstagramDiscoveryProvider();
-      const health = await ig.healthCheck();
-      if (health.ready) {
-        candidate = await ig.getVideoByUrl(parsed.canonicalUrl);
-      }
-    } catch (error) {
-      logger.warn("Instagram oEmbed lookup fell back to manual intake", {
-        url: parsed.canonicalUrl,
-        error: error instanceof Error ? error.message : "unknown",
-      });
-    }
-  } else if (parsed.platform === "facebook") {
-    try {
-      const fb = new FacebookDiscoveryProvider();
-      const health = await fb.healthCheck();
-      if (health.ready) {
-        candidate = await fb.getVideoByUrl(parsed.canonicalUrl);
-      }
-    } catch (error) {
-      logger.warn("Facebook oEmbed lookup fell back to manual intake", {
-        url: parsed.canonicalUrl,
-        error: error instanceof Error ? error.message : "unknown",
-      });
     }
   }
 
@@ -365,9 +653,18 @@ export async function submitManualVideoUrl(options: {
 
   const saved = await persistCandidateVideo({
     targetId: options.targetId,
+    clientId,
     scanRunId: null,
+    searchId,
     candidate,
   });
+  const extractionJob = buildExtractionJobInput({
+    contentItemId: saved.id,
+    searchId,
+    clientId,
+    scanRunId: null,
+  });
+  if (extractionJob) await enqueueJob(admin, extractionJob);
 
   return {
     id: saved.id,

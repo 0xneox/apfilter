@@ -48,6 +48,8 @@ export async function GET(request: Request) {
     const aboutTargetOnly =
       searchParams.get("aboutTargetOnly") === "true" || adverseOnly;
     const query = searchParams.get("q") ?? undefined;
+    // Sprint 3: scope a mid-scan first report to the items a search has found.
+    const searchId = searchParams.get("searchId") ?? undefined;
 
     const validSeverities = new Set<string>([
       "all",
@@ -96,6 +98,7 @@ export async function GET(request: Request) {
       const { items: ormItems, error: ormError } = await queryFilteredDiscoveries({
         platform,
         query,
+        searchId,
         limit: 5000,
       });
       if (ormError) {
@@ -120,6 +123,7 @@ export async function GET(request: Request) {
       aboutTargetOnly,
       excludeDismissed: adverseOnly && !includeDismissed,
       query,
+      searchId,
       limit: 5000,
     });
 

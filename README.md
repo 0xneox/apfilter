@@ -1,153 +1,108 @@
-# Reputation Intelligence Engine
+# Apfilter — Scanning Tools
 
-Single-repository modular Next.js App Router + TypeScript + Supabase platform for discovering publicly accessible YouTube and Meta Instagram videos mentioning or referring to **Acharya Prashant** (`acharyaprashant.org`, `आचार्य प्रशान्त - Acharya Prashant`, `@Advait_Prashant`), analyzing multimodal content, classifying trolls, memes, personal attacks, and negative material, and exporting verifiable evidence.
+Apfilter is a multi-tenant reputation monitoring application built with Next.js, TypeScript, and Supabase. Staff configure clients and searches, discover publicly accessible content through supported connectors, review explainable matches, capture evidence, and prepare reports.
 
-> **Current Implementation:**
-> Includes the Supabase PostgreSQL schema (`pgvector`, RLS, private storage bucket), configurable target profile (`Acharya Prashant`), YouTube Data API v3 discovery, permitted Meta Graph / Instagram oEmbed discovery, direct Reel & YouTube URL intake, URL deduplication, YouTube caption extraction, worker-ready FFmpeg & Whisper/Gemini Vision adapters, replaceable Gemini & OpenAI structured classifiers, adverse filtering console, human review actions, and UTF-8 CSV / styled XLSX exports. No fake/mocked API integrations are used.
+## Status
 
-## Tech Stack
+The implementation for Sprints 0–7 is in the repository, but it has not yet been fully verified against a staging database and live providers. As of Dec 12, 2026:
 
-- **Application & Backend API**: Next.js 15 App Router + TypeScript
-- **Styling**: Tailwind CSS
-- **Database, Auth, Storage & Vector Search**: Supabase PostgreSQL (`pgvector`), Supabase Auth (`@supabase/ssr`), Supabase Storage (`video-artifacts` private bucket)
-- **Validation & Testing**: Zod + Vitest
-- **Deployment**: Vercel (web console & control-plane APIs; long-running media/AI jobs will run on a separate worker host in later batches)
+- The local automated suite (227 tests), TypeScript typecheck, production build, and ESLint CLI completed successfully.
+- A read-only browser smoke test loaded the dashboard, connectors, discoveries, review, reports, and scan-setup pages. An admin-only search operation returned `403 Admin role required` for the current browser account, so the end-to-end create-search/scan flow remains unverified.
+- A visible smoke test found that suggested Hindi/Latin transliterations can be inaccurate. Review generated variants before activating searches.
+- Database RLS/quota tests and real provider-backed scans still need to be run in an authorized staging environment. Email/SMS OTP delivery is not configured.
 
-## Repository Structure
+See [Scanning Tools Delivery Plan.md](./Scanning%20Tools%20Delivery%20Plan.md) for sprint scope, dependencies, and exit gates.
+
+## Stack
+
+- Next.js 15 App Router and TypeScript
+- Supabase PostgreSQL, Auth, Storage, RLS, and `pgvector`
+- Tailwind CSS, Zod, Vitest, and ExcelJS
+- Separate Node.js worker for queued discovery, media enrichment, detection, evidence, and export jobs
+
+## Main areas
 
 ```text
 src/
-  app/
-    api/
-      auth/signout/route.ts         # Supabase Auth sign-out endpoint
-      export/route.ts               # Filtered CSV & XLSX intelligence export
-      health/route.ts               # Real environment, DB & provider readiness endpoint
-      search/route.ts               # Hybrid full-text + pgvector semantic search API
-      cron/monitor/route.ts         # CRON_SECRET-protected 24/7 monitoring trigger
-      monitoring/run/route.ts       # Authenticated manual full-cycle trigger
-      monitoring/reports/[id]/download/route.ts # Download stored CSV/XLSX snapshots
-      scans/route.ts                # Trigger YouTube / Instagram discovery scans
-      targets/route.ts              # Authenticated target & search query API
-      targets/[id]/route.ts         # Update target profile API
-      targets/queries/[queryId]/    # Toggle/delete search query API
-      videos/intake/route.ts        # Direct Reel / YouTube URL intake
-      videos/analyze-pending/       # Batch analyze discovered videos
-      videos/[id]/analyze/route.ts  # Single video analysis pipeline
-      videos/[id]/media/route.ts    # Upload permitted video/audio clip for worker extraction
-      videos/[id]/review/route.ts   # Human review decision API
-    console/
-      layout.tsx                    # Authenticated console shell
-      page.tsx                      # Operations overview, scan controls & URL intake
-      target/page.tsx               # Target profile & search query config
-      discoveries/page.tsx          # Filtered feed (Trolls / Memes / Adverse) & exports
-      discoveries/[id]/page.tsx     # Video inspection, evidence, claims & review
-    login/page.tsx                  # Supabase Auth sign-in page
-    page.tsx                        # Root auth redirect
-  components/
-    auth/LoginForm.tsx
-    console/ReviewActionForm.tsx
-    console/ScanAndIntakePanel.tsx
-    console/TargetConfigForm.tsx
-  lib/
-    env.ts                          # Zod environment validation & readiness check
-    errors.ts                       # Typed domain & provider errors
-    logger.ts                       # Structured JSON logger with secret redaction
-    supabase/                       # Browser, server, admin & middleware clients
+  app/api/                 # Authenticated client, search, scan, review, evidence, and report APIs
+  app/console/             # Dashboard, scan setup/live status, discoveries, review, and reports
   modules/
-    classification/                 # Structured prompts, severity triage, eval & Gemini/OpenAI classifiers
-    dedup/                          # Canonical URL parsing & 64-bit dHash perceptual dedup
-    discovery/                      # YouTube, Meta Instagram, scan orchestrator, queries & hybrid search
-    export/                         # UTF-8 CSV & ExcelJS XLSX formatters
-    extraction/                     # YouTube timedtext, official thumbnails & FFmpeg scene/frame extractor
-    monitoring/                     # 24/7 monitoring cycle runner & snapshot exporter
-    pipeline/                       # End-to-end video analysis & persistence orchestrator
-    providers/                      # Replaceable interfaces & ProviderRegistry
-    targets/                        # Target profile schema, defaults & persistence service
-    transcription/                  # OpenAI Whisper transcription adapter
-    vision/                         # Gemini multimodal frame/OCR analyzer
-  middleware.ts                     # Route protection & Supabase session refresh
+    clients/               # Client configuration, entities, assignments, and quota errors
+    connectors/            # Connector registry, health, limits, and platform configuration
+    detection/             # Normalization, matching, signals, confidence, and exclusions
+    discovery/             # Platform search, URL intake, deduplication, and scan orchestration
+    evidence/              # Capture, hashes, manifests, and evidence packs
+    export/                # CSV/XLSX formats, report generation, presets, and schedules
+    pipeline/              # Media enrichment and staged detection jobs
+    queue/                  # Postgres-backed queue consumer and handlers
+    review/                 # Match decisions, comments, and review taxonomy
+    search/                 # Boolean queries, templates, and variant suggestions
+  lib/                     # Environment validation, logging, API guards, and Supabase clients
 supabase/
-  config.toml                       # Local Supabase CLI config
-  migrations/
-    0001_initial_schema.sql         # Core 10 tables, enums, indexes, pgvector, RLS, storage bucket
-    0002_seed_initial_target.sql    # Seeds initial target profile: Acharya Prashant
-    0003_monitoring_and_retries.sql # Retry tracking & monitoring_reports snapshot table
-    0004_hybrid_search_rpc.sql      # pgvector semantic & tsvector full-text search RPCs
+  migrations/              # Forward-only schema changes through 0024_report_live_status.sql
+  tests/                   # RLS isolation and client-quota SQL checks
 scripts/
-  run-eval.ts                       # Live labelled precision evaluation runner
-  worker.ts                         # Standalone 24/7 monitoring worker daemon
-tests/                              # Vitest unit tests
-vercel.json                         # Vercel deployment config
+  worker.ts                # Monitoring cycle and queue worker
+tests/                     # Vitest tests
 ```
 
-## Database Schema & Migrations
+## Setup
 
-Apply the SQL migrations in `supabase/migrations/` to your Supabase project (via `supabase db push` or the Supabase SQL Editor):
+Use Node.js 22 or later. Copy `.env.example` to `.env.local` and configure the required Supabase values:
 
-1. `0001_initial_schema.sql`:
-   - Enables `pgcrypto` and `vector` (`pgvector`) extensions.
-   - Creates core tables: `targets`, `search_queries`, `scan_runs`, `discovered_videos`, `video_assets`, `transcripts`, `analyses`, `claims`, `evidence`, `review_actions`.
-   - Adds foreign keys, deduplication constraints, full-text search GIN indexes, HNSW `pgvector` index, `updated_at` triggers, private `video-artifacts` storage bucket, and Row Level Security (RLS) policies requiring authenticated sessions.
-2. `0002_seed_initial_target.sql`:
-   - Idempotently seeds the initial target profile (`Acharya Prashant`, slug `acharya-prashant`) with aliases (`आचार्य प्रशान्त`, `Advait_Prashant`, `acharyaprashant.org`) and starter YouTube/Instagram search queries.
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY` (server-side only)
 
-## Required Environment Variables
+Add provider keys for the connectors and enrichment features you intend to use: `YOUTUBE_DATA_API_KEY`, Meta Graph credentials, `OPENAI_API_KEY`, `SARVAM_API_KEY`, or `GEMINI_API_KEY`. `CRON_SECRET` is needed for scheduled cron requests. Email and SMS OTP require `RESEND_API_KEY` / `REPORT_FROM_EMAIL` and Twilio credentials, respectively.
 
-Copy `.env.example` to `.env.local` and configure:
+Keep credentials in local environment files or a secrets manager; never commit them. `.env` and `.env.local` are ignored by Git. The app runs locally but uses the Supabase project configured in the environment, so confirm that it is local or isolated staging before testing any write operation.
 
-| Variable | Required for Batch 01 | Purpose |
-| --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Yes | Supabase anonymous/public key for SSR auth |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes (server-only) | Server-side health checks & background workers |
-| `NEXT_PUBLIC_APP_URL` | Recommended | Base URL of the deployed app (`http://localhost:3000` locally) |
-| `YOUTUBE_DATA_API_KEY` | Batch 02+ | YouTube Data API v3 discovery |
-| `GEMINI_API_KEY` | Batch 03+ | Multimodal vision & classification |
-| `OPENAI_API_KEY` | Batch 03+ | Alternative LLM / transcription provider |
-| `META_APP_ID` / `META_APP_SECRET` / `META_ACCESS_TOKEN` | Day 2 (P1) | Permitted Instagram integrations |
-| `CRON_SECRET` | 24/7 Cron | Bearer secret protecting `/api/cron/monitor` |
-| `SCAN_INTERVAL_MINUTES` | Optional (default `30`) | Interval between 24/7 worker cycles (`5`–`1440`) |
-| `YOUTUBE_MAX_QUERIES_PER_CYCLE` | Optional (default `3`) | Max YouTube queries rotated per scheduled cycle to protect daily quota |
-| `MAX_ANALYSIS_RETRIES` | Optional (default `3`) | Max retries for failed video analyses |
-| `STALE_JOB_TIMEOUT_MINUTES` | Optional (default `15`) | Timeout before stale `extracting`/`analyzing` jobs are recovered for retry |
-| `EXPORT_OUTPUT_DIR` | Optional | Local folder for latest `*-flagged-latest.csv` / `.xlsx` exports |
-| `PAF_PLATFORM_NAME` | Optional | Platform name printed on generated per-case removal notices (evidence packs) |
-| `ALERT_WEBHOOK_URL` | Optional | Webhook POSTed when new adverse videos are flagged |
-| `SENTRY_DSN` | Optional | Error monitoring |
-| `LOG_LEVEL` | Optional | `debug` \| `info` \| `warn` \| `error` (default `info`) |
+## Run locally
 
-All secret keys remain strictly server-side.
-
-## Local Development & Verification
-
-```bash
+```powershell
 npm install
-npm run typecheck
-npm run lint
-npm test
-npm run build
+Copy-Item .env.example .env.local
 npm run dev
 ```
 
-Create an operator user in Supabase Auth (Authentication → Users) and sign in at `/login` to access `/console`.
+Sign in at `/login` with an authorized Supabase user whose application role and client access are provisioned. Search creation requires an admin role; some report approval and scheduling operations require a team-lead role.
 
-## Running 24/7 Always-On Monitoring
+Run local checks:
 
-1. **Apply all migrations** (`0001`, `0002`, `0003`) in Supabase.
-2. **Option 1 — Dedicated 24/7 Worker (Recommended for Railway / VPS / Local Server)**:
-   ```bash
-   # Single cycle test
-   npm run worker:once
+```powershell
+npm run typecheck
+npx eslint .
+npm test
+npm run build
+```
 
-   # Continuous 24/7 loop (runs every SCAN_INTERVAL_MINUTES, writes DB + Storage + optional EXPORT_OUTPUT_DIR)
-   npm run worker
-   ```
-3. **Option 2 — Scheduled HTTP Cron (`/api/cron/monitor`)**:
-   - `vercel.json` configures a daily fallback cron at `0 6 * * *`.
-   - For sub-hour schedules (e.g., every 30 minutes), call `POST /api/cron/monitor` with header `Authorization: Bearer <CRON_SECRET>` from an external scheduler.
+## Database migrations and checks
 
-## Deployment Notes (Vercel + Worker)
+Apply every numbered migration in `supabase/migrations/` in order. The repository currently includes migrations through `0024_report_live_status.sql`. Check the target database’s migration history first; do not run the SQL test scripts against production.
 
-- Deploy the Next.js application to **Vercel** (`vercel.json` included) and configure all environment variables in Vercel Project Settings.
-- Do **not** run long-running FFmpeg / Whisper / multimodal video processing inside standard Vercel serverless requests; subsequent batches will execute heavy extraction and analysis jobs in a separate worker process from this same repository (e.g., Railway).
+Run these checks only against a disposable or staging database:
 
+```powershell
+$env:DATABASE_URL = "<local or staging PostgreSQL URL>"
+psql $env:DATABASE_URL -f supabase/tests/rls_isolation.sql
+psql $env:DATABASE_URL -f supabase/tests/client_quotas.sql
+```
+
+The database tests cover tenant isolation and search/daily-scan quota enforcement. A configured `monthly_spend_cap_cents` is not yet a monetary usage cap; cost accounting and pricing rules still need to be defined.
+
+## Worker safety
+
+`npm run worker` runs the monitoring cycle and then processes queued jobs. `npm run worker:once` also runs a monitoring cycle and drains each configured queue; it is **not** a single-job test command. Use it only with a disposable/staging database and after checking what work is queued. Live scans and provider calls can consume API quota or incur charges.
+
+For production, deploy the Next.js app and run the worker on a dedicated host. Do not run long FFmpeg/media processing inside standard serverless requests.
+
+## Remaining roadmap
+
+- **Sprint 8:** mobile workflow validation, urgent alerts, compliant content rechecks, queue/backlog observability, monetary cost limits, retention purge, and offboarding.
+- **Sprint 9:** X connector and pay-per-read cost accounting; requires API access, budget, and legal/platform review.
+- **Sprint 10:** expand beyond current Hindi/Devanagari/Hinglish foundations, with language-specific transcription and labeled evaluation.
+- **Sprints 11–12:** piracy reference library, media fingerprints, similarity/duration matching, labels, and review flow.
+- **Sprints 13–14:** impersonation matching, account-level similarity, protected-profile snapshots, evidence, and review flow.
+
+Legal review, platform terms, provider access, and labeled evaluation data are release gates for the relevant features.

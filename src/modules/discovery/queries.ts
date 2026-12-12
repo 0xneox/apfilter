@@ -9,6 +9,7 @@ import {
   type SeverityTier,
 } from "@/modules/classification/severity";
 import {
+  buildAccountLink,
   formatAiDetectionLabel,
   type ExportIntelligenceRow,
 } from "@/modules/export/formatter";
@@ -21,6 +22,8 @@ export type DiscoveryStatusFilter = "all" | "analyzed" | "pending" | "failed";
 export interface DiscoveryFilterOptions {
   targetId?: string;
   videoIds?: string[];
+  /** Scope to the items linked to a Search config (Sprint 3 mid-scan report). */
+  searchId?: string;
   platform?: SourcePlatform | "all";
   category?: ContentCategory | "all";
   severity?: SeverityFilter;
@@ -230,6 +233,18 @@ export async function queryFilteredDiscoveries(
   client?: SupabaseClient<Database>,
 ): Promise<{ items: EnrichedDiscoveryItem[]; error: string | null }> {
   const supabase = client ?? (await createServerSupabaseClient());
+
+  // Sprint 3: scope to a Search's linked items so a mid-scan report only shows
+  // what that search has found (via the content_item_search link table).
+  if (options.searchId && !options.videoIds) {
+    const { data: links, error: linkError } = await supabase
+      .from("content_item_search")
+      .select("content_item_id")
+      .eq("search_id", options.searchId);
+    if (linkError) return { items: [], error: linkError.message };
+    options.videoIds = (links ?? []).map((row) => row.content_item_id);
+  }
+
   const limit = options.limit ?? 100;
   const requiresAnalysisMatch =
     !options.videoIds &&
@@ -440,8 +455,10 @@ export function mapToExportRows(
         originalUrl: video.canonical_url,
         accessMethod: video.access_method,
         ingestionStatus: video.ingestion_status,
+        liveStatus: video.live_status,
         publishedAt: video.published_at ?? "",
         discoveredAt: video.discovered_at,
+        matchConfidence: null,
         isAboutTarget: latestAnalysis ? latestAnalysis.is_about_target : null,
         identityConfidence: latestAnalysis ? latestAnalysis.identity_confidence : null,
         category: effectiveCategory,
@@ -451,6 +468,11 @@ export function mapToExportRows(
         reasoning: latestAnalysis?.reasoning ?? "",
         evidenceSummary,
         claimsSummary,
+        decisionMaker: latestReview?.reviewer_id ?? "",
+        decisionAt: latestReview?.created_at ?? "",
+        accountLink: buildAccountLink(video),
+        evidencePackLink: "",
+        evidenceHashes: "",
         latestReviewDecision: latestReview
           ? latestReview.override_category
             ? `${latestReview.decision} (${latestReview.override_category})`

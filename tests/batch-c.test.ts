@@ -11,7 +11,7 @@ import {
   matchesSeverityFilter,
 } from "@/modules/classification/severity";
 import type { Database } from "@/lib/supabase/types";
-import { filterAndEnrichDiscoveries } from "@/modules/discovery/queries";
+import { filterAndEnrichDiscoveries, queryFilteredDiscoveries } from "@/modules/discovery/queries";
 import { mergeHybridCandidateIds } from "@/modules/discovery/search";
 import { buildCsvString } from "@/modules/export/formatter";
 
@@ -23,6 +23,7 @@ function makeVideo(id: string): VideoRow {
   return {
     id,
     target_id: "t-1",
+    client_id: null,
     scan_run_id: null,
     platform: "youtube",
     platform_video_id: id,
@@ -38,11 +39,13 @@ function makeVideo(id: string): VideoRow {
     is_short: true,
     language: "hi",
     ingestion_status: "analyzed",
+    live_status: "unknown",
     duplicate_of_video_id: null,
     retry_count: 0,
     last_error: null,
     raw_metadata: {},
     stats_refreshed_at: null,
+    last_seen_at: "2026-12-06T00:00:00Z",
     discovered_at: "2026-12-06T00:00:00Z",
     created_at: "2026-12-06T00:00:00Z",
     updated_at: "2026-12-06T00:00:00Z",
@@ -142,8 +145,10 @@ describe("semantic search, severity triage & precision evaluation (Batch C)", ()
         originalUrl: "https://www.youtube.com/watch?v=v-reclassified",
         accessMethod: "youtube_data_api",
         ingestionStatus: "analyzed",
+        liveStatus: "unknown",
         publishedAt: "",
         discoveredAt: "2026-12-06T00:00:00Z",
+        matchConfidence: 0.85,
         isAboutTarget: true,
         identityConfidence: 0.9,
         category: "PERSONAL_ATTACK",
@@ -154,6 +159,11 @@ describe("semantic search, severity triage & precision evaluation (Batch C)", ()
         evidenceSummary: "",
         claimsSummary: "",
         latestReviewDecision: "RECLASSIFIED (PERSONAL_ATTACK)",
+        decisionMaker: "Analyst",
+        decisionAt: "2026-12-06T10:00:00Z",
+        accountLink: "",
+        evidencePackLink: "",
+        evidenceHashes: "",
         aiDetection: "",
       },
     ]);
@@ -256,6 +266,55 @@ describe("semantic search, severity triage & precision evaluation (Batch C)", ()
     expect(
       withMissedAi.aiMismatches.some((m) => m.id === "ai-deepfake-faceswap-guru"),
     ).toBe(true);
+  });
+});
+
+interface FakeCall {
+  table: string;
+  method: string;
+  args: unknown[];
+}
+
+/** Minimal thenable PostgREST stub: every table resolves to its seeded rows. */
+function makeFakeClient(tables: Record<string, unknown[]>) {
+  const calls: FakeCall[] = [];
+  function from(table: string) {
+    const rows = tables[table] ?? [];
+    const builder: Record<string, unknown> = {};
+    for (const method of ["select", "eq", "in", "order", "limit", "gte", "neq", "not"]) {
+      builder[method] = (...args: unknown[]) => {
+        calls.push({ table, method, args });
+        return builder;
+      };
+    }
+    builder.then = (resolve: (value: { data: unknown[]; error: null }) => unknown) =>
+      Promise.resolve({ data: rows, error: null }).then(resolve);
+    return builder;
+  }
+  return { client: { from } as never, calls };
+}
+
+describe("scan-scoped reports (Sprint 3)", () => {
+  it("scopes discoveries to the items a search has found", async () => {
+    const { client, calls } = makeFakeClient({
+      content_item_search: [{ content_item_id: "v-1" }, { content_item_id: "v-2" }],
+      discovered_videos: [makeVideo("v-1"), makeVideo("v-2")],
+    });
+
+    const { items, error } = await queryFilteredDiscoveries({ searchId: "s-1" }, client);
+    expect(error).toBeNull();
+    expect(items.map((item) => item.video.id).sort()).toEqual(["v-1", "v-2"]);
+
+    // The report is bounded by the linked item ids, not the whole library.
+    const inCall = calls.find((c) => c.table === "discovered_videos" && c.method === "in");
+    expect(inCall?.args).toEqual(["id", ["v-1", "v-2"]]);
+  });
+
+  it("returns an empty report when the search has found nothing yet", async () => {
+    const { client } = makeFakeClient({ content_item_search: [] });
+    const { items, error } = await queryFilteredDiscoveries({ searchId: "s-empty" }, client);
+    expect(error).toBeNull();
+    expect(items).toEqual([]);
   });
 });
 

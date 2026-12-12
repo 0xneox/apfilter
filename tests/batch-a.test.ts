@@ -11,6 +11,7 @@ type ReviewRow = Database["public"]["Tables"]["review_actions"]["Row"];
 function makeVideo(overrides: Partial<VideoRow> & { id: string }): VideoRow {
   return {
     target_id: "target-1",
+    client_id: null,
     scan_run_id: null,
     platform: "youtube",
     platform_video_id: overrides.id,
@@ -26,11 +27,13 @@ function makeVideo(overrides: Partial<VideoRow> & { id: string }): VideoRow {
     is_short: true,
     language: "hi",
     ingestion_status: "analyzed",
+    live_status: "unknown",
     duplicate_of_video_id: null,
     retry_count: 0,
     last_error: null,
     raw_metadata: {},
     stats_refreshed_at: null,
+    last_seen_at: "2026-12-06T00:00:00Z",
     discovered_at: "2026-12-06T00:00:00Z",
     created_at: "2026-12-06T00:00:00Z",
     updated_at: "2026-12-06T00:00:00Z",

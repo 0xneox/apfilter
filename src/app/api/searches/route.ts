@@ -1,0 +1,77 @@
+import { NextResponse } from "next/server";
+import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { createLogger } from "@/lib/logger";
+import { recordAuditEvent } from "@/modules/audit/service";
+import { collectOfficialExclusions, listProtectedEntities } from "@/modules/clients/service";
+import { clientQuotaErrorResponse } from "@/modules/clients/quota-errors";
+import { createSearchSchema } from "@/modules/search/schema";
+import { createSearch, listSearches } from "@/modules/search/service";
+
+const logger = createLogger("api-searches");
+
+export async function GET(request: Request) {
+  try {
+    const actor = await getApiActor();
+    if (!actor) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    const clientId = new URL(request.url).searchParams.get("clientId") ?? undefined;
+    const searches = await listSearches(actor.supabase, clientId);
+    return NextResponse.json({ searches }, { status: 200 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to load searches";
+    logger.error("GET /api/searches failed", { error: message });
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+/** SC-1..SC-7: create a category-defined search (admin only). CS-4: the
+ *  client's official accounts are auto-added to the exclusions. */
+export async function POST(request: Request) {
+  try {
+    const actor = await getApiActor();
+    if (!actor) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    if (!isAdmin(actor)) {
+      return NextResponse.json({ error: "Admin role required" }, { status: 403 });
+    }
+
+    const parsed = createSearchSchema.safeParse(await request.json());
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid search payload", details: parsed.error.flatten() },
+        { status: 400 },
+      );
+    }
+
+    const entities = await listProtectedEntities(actor.supabase, parsed.data.clientId);
+    const autoExclusions = collectOfficialExclusions(entities);
+    const input = {
+      ...parsed.data,
+      exclusionAccounts: [...new Set([...parsed.data.exclusionAccounts, ...autoExclusions])],
+    };
+
+    const search = await createSearch(actor.supabase, input);
+    await recordAuditEvent(actor.supabase, {
+      action: "search.created",
+      clientId: search.client_id,
+      actorId: actor.userId,
+      entityType: "search",
+      entityId: search.id,
+      detail: { name: search.name, category: search.category, autoExclusions: autoExclusions.length },
+    });
+
+    logger.info("Created search", { userId: actor.userId, searchId: search.id });
+    return NextResponse.json({ search }, { status: 201 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to create search";
+    logger.error("POST /api/searches failed", { error: message });
+    const quotaResponse = clientQuotaErrorResponse(error);
+    if (quotaResponse) {
+      return NextResponse.json({ error: quotaResponse.error }, { status: quotaResponse.status });
+    }
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

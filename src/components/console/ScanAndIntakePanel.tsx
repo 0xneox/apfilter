@@ -59,11 +59,17 @@ export function ScanAndIntakePanel({
         setErrorMessage(payload.error ?? `Failed to run ${platform} scan.`);
       } else {
         const s = payload.scan;
-        setFeedback(
-          `${platform} scan ${s.status}: ${s.videosDiscovered} new video(s) discovered, ${s.duplicatesSkipped} duplicate(s) skipped across ${s.queriesExecuted} query/queries.${
-            s.errors.length > 0 ? ` Errors: ${s.errors.map((e) => e.message).join("; ")}` : ""
-          }`,
-        );
+        if (s.status === "queued") {
+          setFeedback(
+            `${platform} scan queued — it will run in the background. Refresh in a moment to see new matches.`,
+          );
+        } else {
+          setFeedback(
+            `${platform} scan ${s.status}: ${s.videosDiscovered} new video(s) discovered, ${s.duplicatesSkipped} duplicate(s) skipped across ${s.queriesExecuted} query/queries.${
+              s.errors.length > 0 ? ` Errors: ${s.errors.map((e) => e.message).join("; ")}` : ""
+            }`,
+          );
+        }
         router.refresh();
       }
     } catch (error) {

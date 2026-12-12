@@ -9,6 +9,23 @@ import type { Database } from "@/lib/supabase/types";
 
 type AnalysisRow = Database["public"]["Tables"]["analyses"]["Row"];
 
+export function buildAccountLink(video: {
+  platform: string;
+  channel_id: string | null;
+  channel_name: string | null;
+}): string {
+  if (video.platform === "youtube" && video.channel_id) {
+    return `https://www.youtube.com/channel/${encodeURIComponent(video.channel_id)}`;
+  }
+  if (video.platform === "instagram" && video.channel_name) {
+    const username = video.channel_name.replace(/^@/, "").trim();
+    if (/^[A-Za-z0-9._]{1,30}$/.test(username)) {
+      return `https://www.instagram.com/${username}/`;
+    }
+  }
+  return "";
+}
+
 const AI_LIKELIHOOD_LABELS: Record<string, string> = {
   possible: "Possible AI",
   likely: "Likely AI",
@@ -52,8 +69,10 @@ export interface ExportIntelligenceRow {
   originalUrl: string;
   accessMethod: string;
   ingestionStatus: string;
+  liveStatus: string;
   publishedAt: string;
   discoveredAt: string;
+  matchConfidence: number | null;
   isAboutTarget: boolean | null;
   identityConfidence: number | null;
   category: ContentCategory | "UNANALYZED";
@@ -64,7 +83,77 @@ export interface ExportIntelligenceRow {
   evidenceSummary: string;
   claimsSummary: string;
   latestReviewDecision: string;
+  decisionMaker: string;
+  decisionAt: string;
+  accountLink: string;
+  evidencePackLink: string;
+  evidenceHashes: string;
   aiDetection: string;
+}
+
+export const EXPORT_COLUMNS = [
+  { key: "videoId", header: "Video ID", width: 38 },
+  { key: "platform", header: "Platform", width: 12 },
+  { key: "platformVideoId", header: "Platform Video ID", width: 22 },
+  { key: "category", header: "Category", width: 22 },
+  { key: "severityTier", header: "Severity Tier", width: 34 },
+  { key: "isAboutTarget", header: "Is About Target", width: 16 },
+  { key: "identityConfidence", header: "Identity Confidence", width: 18 },
+  { key: "categoryConfidence", header: "Category Confidence", width: 18 },
+  { key: "title", header: "Title", width: 40 },
+  { key: "channelName", header: "Channel", width: 24 },
+  { key: "originalUrl", header: "Original URL", width: 42 },
+  { key: "accessMethod", header: "Access Method", width: 22 },
+  { key: "ingestionStatus", header: "Ingestion Status", width: 20 },
+  { key: "liveStatus", header: "Live Status", width: 14 },
+  { key: "publishedAt", header: "Published At", width: 22 },
+  { key: "discoveredAt", header: "Discovered At", width: 22 },
+  { key: "matchConfidence", header: "Match Confidence", width: 18 },
+  { key: "aiSummary", header: "AI Summary", width: 48 },
+  { key: "reasoning", header: "Reasoning", width: 48 },
+  { key: "evidenceSummary", header: "Evidence & Timestamps", width: 46 },
+  { key: "claimsSummary", header: "Extracted Claims", width: 40 },
+  { key: "latestReviewDecision", header: "Latest Review Decision", width: 22 },
+  { key: "decisionMaker", header: "Decision Maker", width: 28 },
+  { key: "decisionAt", header: "Decision Time", width: 22 },
+  { key: "accountLink", header: "Account Link", width: 42 },
+  { key: "evidencePackLink", header: "Evidence Pack Link", width: 54 },
+  { key: "evidenceHashes", header: "Evidence SHA-256", width: 72 },
+  { key: "aiDetection", header: "AI Detection", width: 30 },
+] as const satisfies readonly {
+  key: keyof ExportIntelligenceRow;
+  header: string;
+  width: number;
+}[];
+
+const DEFAULT_XLSX_COLUMNS: readonly string[] = [
+  "platform", "category", "isAboutTarget", "identityConfidence",
+  "categoryConfidence", "title", "channelName", "originalUrl", "aiSummary",
+  "evidenceSummary", "claimsSummary", "latestReviewDecision", "accessMethod",
+  "publishedAt", "discoveredAt", "matchConfidence", "liveStatus", "severityTier", "aiDetection",
+  "decisionMaker", "decisionAt", "evidencePackLink", "evidenceHashes", "accountLink",
+];
+
+export function validExportColumns(columns: readonly string[]): string[] {
+  const allowed = new Set<string>(EXPORT_COLUMNS.map(({ key }) => key));
+  return [...new Set(columns)].filter((column) => allowed.has(column));
+}
+
+function selectedExportColumns(columns: readonly string[]) {
+  const selected = validExportColumns(columns);
+  return selected.length
+    ? selected.map((key) => EXPORT_COLUMNS.find((column) => column.key === key)!)
+    : EXPORT_COLUMNS;
+}
+
+function exportValue(row: ExportIntelligenceRow, key: keyof ExportIntelligenceRow): string | number | boolean {
+  if (key === "severityTier") {
+    return formatSeverityTierLabel(row.severityTier ?? computeSeverityTier(row.category));
+  }
+  if (key === "isAboutTarget") {
+    return row.isAboutTarget === null ? "Unanalyzed" : row.isAboutTarget ? "Yes" : "No";
+  }
+  return row[key] ?? "";
 }
 
 function escapeCsvCell(value: string | number | boolean | null | undefined): string {
@@ -75,61 +164,15 @@ function escapeCsvCell(value: string | number | boolean | null | undefined): str
   return str;
 }
 
-export function buildCsvString(rows: ExportIntelligenceRow[]): string {
-  const headers = [
-    "Video ID",
-    "Platform",
-    "Platform Video ID",
-    "Category",
-    "Severity Tier",
-    "Is About Target",
-    "Identity Confidence",
-    "Category Confidence",
-    "Title",
-    "Channel",
-    "Original URL",
-    "Access Method",
-    "Ingestion Status",
-    "Published At",
-    "Discovered At",
-    "AI Summary",
-    "Reasoning",
-    "Evidence & Timestamps",
-    "Extracted Claims",
-    "Latest Review Decision",
-    "AI Detection",
-  ];
-
-  const lines = [headers.map(escapeCsvCell).join(",")];
-
+export function buildCsvString(rows: ExportIntelligenceRow[], selectedColumns: readonly string[] = []): string {
+  const columns = selectedExportColumns(selectedColumns);
+  const lines = [columns.map(({ header }) => escapeCsvCell(header)).join(",")];
   for (const row of rows) {
-    lines.push(
-      [
-        row.videoId,
-        row.platform,
-        row.platformVideoId,
-        row.category,
-        formatSeverityTierLabel(row.severityTier ?? computeSeverityTier(row.category)),
-        row.isAboutTarget === null ? "" : row.isAboutTarget ? "TRUE" : "FALSE",
-        row.identityConfidence ?? "",
-        row.categoryConfidence ?? "",
-        row.title,
-        row.channelName,
-        row.originalUrl,
-        row.accessMethod,
-        row.ingestionStatus,
-        row.publishedAt,
-        row.discoveredAt,
-        row.aiSummary,
-        row.reasoning,
-        row.evidenceSummary,
-        row.claimsSummary,
-        row.latestReviewDecision,
-        row.aiDetection,
-      ]
-        .map(escapeCsvCell)
-        .join(","),
-    );
+    lines.push(columns.map(({ key }) => escapeCsvCell(
+      key === "isAboutTarget"
+        ? row.isAboutTarget === null ? "" : row.isAboutTarget ? "TRUE" : "FALSE"
+        : exportValue(row, key),
+    )).join(","));
   }
 
   // Include UTF-8 BOM so Devanagari/Hindi characters open cleanly in Microsoft Excel.
@@ -138,6 +181,7 @@ export function buildCsvString(rows: ExportIntelligenceRow[]): string {
 
 export async function buildXlsxBuffer(
   rows: ExportIntelligenceRow[],
+  selectedColumns: readonly string[] = [],
 ): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Reputation Intelligence Engine";
@@ -147,25 +191,10 @@ export async function buildXlsxBuffer(
     views: [{ state: "frozen", ySplit: 1 }],
   });
 
-  sheet.columns = [
-    { header: "Platform", key: "platform", width: 12 },
-    { header: "Category", key: "category", width: 22 },
-    { header: "About Target", key: "isAboutTarget", width: 14 },
-    { header: "Identity Conf.", key: "identityConfidence", width: 14 },
-    { header: "Category Conf.", key: "categoryConfidence", width: 14 },
-    { header: "Title", key: "title", width: 40 },
-    { header: "Channel", key: "channelName", width: 24 },
-    { header: "Original URL", key: "originalUrl", width: 42 },
-    { header: "AI Summary", key: "aiSummary", width: 48 },
-    { header: "Evidence & Timestamps", key: "evidenceSummary", width: 46 },
-    { header: "Extracted Claims", key: "claimsSummary", width: 40 },
-    { header: "Review Decision", key: "latestReviewDecision", width: 18 },
-    { header: "Access Method", key: "accessMethod", width: 22 },
-    { header: "Published At", key: "publishedAt", width: 22 },
-    { header: "Discovered At", key: "discoveredAt", width: 22 },
-    { header: "Severity Tier", key: "severityTier", width: 34 },
-    { header: "AI Detection", key: "aiDetection", width: 30 },
-  ];
+  const columns = selectedColumns.length
+    ? selectedExportColumns(selectedColumns)
+    : EXPORT_COLUMNS.filter(({ key }) => DEFAULT_XLSX_COLUMNS.includes(key));
+  sheet.columns = columns.map(({ header, key, width }) => ({ header, key, width }));
 
   const headerRow = sheet.getRow(1);
   headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
@@ -176,40 +205,18 @@ export async function buildXlsxBuffer(
   };
 
   for (const item of rows) {
-    const row = sheet.addRow({
-      platform: item.platform,
-      category: item.category,
-      isAboutTarget:
-        item.isAboutTarget === null
-          ? "Unanalyzed"
-          : item.isAboutTarget
-            ? "Yes"
-            : "No",
-      identityConfidence: item.identityConfidence ?? "",
-      categoryConfidence: item.categoryConfidence ?? "",
-      title: item.title,
-      channelName: item.channelName,
-      originalUrl: item.originalUrl,
-      aiSummary: item.aiSummary,
-      evidenceSummary: item.evidenceSummary,
-      claimsSummary: item.claimsSummary,
-      latestReviewDecision: item.latestReviewDecision,
-      accessMethod: item.accessMethod,
-      publishedAt: item.publishedAt,
-      discoveredAt: item.discoveredAt,
-      severityTier: formatSeverityTierLabel(
-        item.severityTier ?? computeSeverityTier(item.category),
-      ),
-      aiDetection: item.aiDetection,
-    });
+    const row = sheet.addRow(Object.fromEntries(
+      columns.map(({ key }) => [key, exportValue(item, key)]),
+    ));
 
-    const urlCell = row.getCell("originalUrl");
-    if (item.originalUrl) {
-      urlCell.value = {
-        text: item.originalUrl,
-        hyperlink: item.originalUrl,
-      };
-      urlCell.font = { color: { argb: "FF0284C7" }, underline: true };
+    for (const key of ["originalUrl", "accountLink", "evidencePackLink"] as const) {
+      const urlColumn = columns.findIndex(({ key: columnKey }) => columnKey === key);
+      const url = item[key];
+      const urlCell = urlColumn >= 0 ? row.getCell(urlColumn + 1) : null;
+      if (urlCell && url) {
+        urlCell.value = { text: url, hyperlink: url };
+        urlCell.font = { color: { argb: "FF0284C7" }, underline: true };
+      }
     }
   }
 

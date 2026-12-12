@@ -1,8 +1,8 @@
 import { getEnvironmentStatus } from "@/lib/env";
-import { ProviderNotConfiguredError } from "@/lib/errors";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import type { Json } from "@/lib/supabase/types";
+import { classifyWithFallback } from "@/modules/classification/classify";
 import { applyLowEvidenceGate } from "@/modules/classification/evidence-gate";
 import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
 import { applyStanceHarmGate } from "@/modules/classification/harm-gate";
@@ -11,7 +11,6 @@ import {
   ADVERSE_CATEGORIES,
   CLASSIFICATION_PROMPT_VERSION,
 } from "@/modules/classification/prompts";
-import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import { findPerceptualDuplicateVideo } from "@/modules/dedup/phash";
 import { FfmpegMediaExtractionProvider } from "@/modules/extraction/ffmpeg-extractor";
 import { fetchYouTubeCaptions } from "@/modules/extraction/youtube-captions";
@@ -19,11 +18,7 @@ import {
   ensureRemoteThumbnailAsset,
   ensureYouTubeThumbnailAsset,
 } from "@/modules/extraction/youtube-thumbnails";
-import type {
-  ClassificationProvider,
-  ClassificationRequest,
-  ClassificationResult,
-} from "@/modules/providers/classification";
+import type { ClassificationProvider } from "@/modules/providers/classification";
 import type { TranscriptSegment } from "@/modules/providers/transcription";
 import type { VisionProvider } from "@/modules/providers/vision";
 import { OpenAIWhisperTranscriptionProvider } from "@/modules/transcription/openai-whisper";
@@ -42,26 +37,6 @@ export interface VideoAnalysisExecutionResult {
   categoryConfidence: number;
   claimsCreated: number;
   evidenceCreated: number;
-}
-
-function resolveConfiguredClassifiers(): ClassificationProvider[] {
-  const envStatus = getEnvironmentStatus();
-  const providers: ClassificationProvider[] = [];
-  if (envStatus.sarvamConfigured) {
-    providers.push(new SarvamClassificationProvider());
-  }
-  if (envStatus.openaiConfigured) {
-    providers.push(new OpenAIClassificationProvider());
-  }
-  if (envStatus.geminiConfigured) {
-    providers.push(new GeminiClassificationProvider());
-  }
-  if (providers.length === 0) {
-    throw new ProviderNotConfiguredError("classification", [
-      "SARVAM_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY",
-    ]);
-  }
-  return providers;
 }
 
 function resolveConfiguredVisionProvider(): VisionProvider | null {
@@ -84,28 +59,6 @@ function resolveEmbeddingProvider(): ClassificationProvider | null {
     return new GeminiClassificationProvider();
   }
   return null;
-}
-
-async function classifyWithFallback(
-  request: ClassificationRequest,
-): Promise<ClassificationResult> {
-  const providers = resolveConfiguredClassifiers();
-  let lastError: unknown = null;
-
-  for (const provider of providers) {
-    try {
-      return await provider.classifyVideoContext(request);
-    } catch (error) {
-      lastError = error;
-      logger.warn("Classifier attempt failed; trying next provider if available", {
-        provider: provider.name,
-        videoId: request.videoId,
-        error: error instanceof Error ? error.message : "unknown",
-      });
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error("All classifiers failed");
 }
 
 export async function analyzeDiscoveredVideo(

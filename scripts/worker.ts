@@ -6,6 +6,7 @@ import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { captureException, initTelemetry } from "@/lib/telemetry";
 import { runMonitoringCycle } from "@/modules/monitoring/runner";
 import { processQueueOnce } from "@/modules/queue/consumer";
+import { enqueueDueSchedules } from "@/modules/export/report";
 
 const logger = createLogger("worker-daemon");
 
@@ -118,6 +119,17 @@ async function main(): Promise<void> {
       if (once) {
         process.exitCode = 1;
       }
+    }
+
+    try {
+      const scheduled = await enqueueDueSchedules(admin);
+      if (scheduled.checked > 0) {
+        logger.info("Checked scheduled reports", { ...scheduled });
+      }
+    } catch (error) {
+      logger.error("Scheduled report check failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
     }
 
     if (once || controller.signal.aborted) {

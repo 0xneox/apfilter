@@ -31,6 +31,8 @@ export type IngestionStatus =
   | "failed"
   | "skipped";
 
+export type LiveStatus = "unknown" | "live" | "edited" | "removed";
+
 export type AssetType =
   | "audio"
   | "video_clip"
@@ -88,6 +90,40 @@ export type AppRole = "admin" | "reviewer";
 export type ClientStatus = "active" | "paused" | "archived";
 
 export type JobStatus = "pending" | "running" | "done" | "failed" | "dead" | "cancelled";
+
+export type SearchStatus = "draft" | "active" | "paused" | "archived";
+
+export type SearchSchedule = "manual" | "daily" | "weekly";
+
+export type MatchStatus = "new" | "confirmed" | "dismissed" | "escalated";
+
+export type SignalType = "keyword" | "fuzzy" | "transcript" | "ocr" | "llm";
+
+export type MatchDecisionType = "confirmed" | "dismissed" | "escalated" | "reopened";
+
+export type SuggestedExclusionStatus = "pending" | "accepted" | "rejected";
+
+export type EvidenceFileKind =
+  | "screenshot"
+  | "html"
+  | "media"
+  | "metadata"
+  | "comments"
+  | "other";
+
+export type ReportStatus =
+  | "draft"
+  | "pending_approval"
+  | "approved"
+  | "generating"
+  | "generated"
+  | "sent"
+  | "failed"
+  | "cancelled";
+
+export type ExportFormat = "csv" | "xlsx";
+
+export type RecipientVerificationMethod = "email" | "mobile";
 
 export interface Database {
   public: {
@@ -180,6 +216,8 @@ export interface Database {
         Row: {
           id: string;
           target_id: string;
+          client_id: string | null;
+          search_id: string | null;
           platform: SourcePlatform;
           trigger_type: string;
           triggered_by: string | null;
@@ -187,6 +225,9 @@ export interface Database {
           queries_executed: number;
           videos_discovered: number;
           videos_analyzed: number;
+          items_fetched: number;
+          new_matches: number;
+          cost_units: number;
           error_message: string | null;
           diagnostics: Json;
           started_at: string | null;
@@ -197,6 +238,8 @@ export interface Database {
         Insert: {
           id?: string;
           target_id: string;
+          client_id?: string | null;
+          search_id?: string | null;
           platform?: SourcePlatform;
           trigger_type?: string;
           triggered_by?: string | null;
@@ -204,6 +247,9 @@ export interface Database {
           queries_executed?: number;
           videos_discovered?: number;
           videos_analyzed?: number;
+          items_fetched?: number;
+          new_matches?: number;
+          cost_units?: number;
           error_message?: string | null;
           diagnostics?: Json;
           started_at?: string | null;
@@ -214,6 +260,8 @@ export interface Database {
         Update: {
           id?: string;
           target_id?: string;
+          client_id?: string | null;
+          search_id?: string | null;
           platform?: SourcePlatform;
           trigger_type?: string;
           triggered_by?: string | null;
@@ -221,6 +269,9 @@ export interface Database {
           queries_executed?: number;
           videos_discovered?: number;
           videos_analyzed?: number;
+          items_fetched?: number;
+          new_matches?: number;
+          cost_units?: number;
           error_message?: string | null;
           diagnostics?: Json;
           started_at?: string | null;
@@ -234,6 +285,7 @@ export interface Database {
         Row: {
           id: string;
           target_id: string;
+          client_id: string | null;
           scan_run_id: string | null;
           platform: SourcePlatform;
           platform_video_id: string;
@@ -249,18 +301,21 @@ export interface Database {
           is_short: boolean;
           language: string | null;
           ingestion_status: IngestionStatus;
+          live_status: LiveStatus;
           duplicate_of_video_id: string | null;
           retry_count: number;
           last_error: string | null;
           raw_metadata: Json;
           stats_refreshed_at: string | null;
           discovered_at: string;
+          last_seen_at: string;
           created_at: string;
           updated_at: string;
         };
         Insert: {
           id?: string;
           target_id: string;
+          client_id?: string | null;
           scan_run_id?: string | null;
           platform: SourcePlatform;
           platform_video_id: string;
@@ -276,18 +331,21 @@ export interface Database {
           is_short?: boolean;
           language?: string | null;
           ingestion_status?: IngestionStatus;
+          live_status?: LiveStatus;
           duplicate_of_video_id?: string | null;
           retry_count?: number;
           last_error?: string | null;
           raw_metadata?: Json;
           stats_refreshed_at?: string | null;
           discovered_at?: string;
+          last_seen_at?: string;
           created_at?: string;
           updated_at?: string;
         };
         Update: {
           id?: string;
           target_id?: string;
+          client_id?: string | null;
           scan_run_id?: string | null;
           platform?: SourcePlatform;
           platform_video_id?: string;
@@ -303,12 +361,14 @@ export interface Database {
           is_short?: boolean;
           language?: string | null;
           ingestion_status?: IngestionStatus;
+          live_status?: LiveStatus;
           duplicate_of_video_id?: string | null;
           retry_count?: number;
           last_error?: string | null;
           raw_metadata?: Json;
           stats_refreshed_at?: string | null;
           discovered_at?: string;
+          last_seen_at?: string;
           created_at?: string;
           updated_at?: string;
         };
@@ -929,6 +989,753 @@ export interface Database {
         };
         Relationships: [];
       };
+      search: {
+        Row: {
+          id: string;
+          client_id: string;
+          owner_id: string | null;
+          category: string;
+          name: string;
+          status: SearchStatus;
+          keywords: string;
+          approved_variants: Json;
+          exclusion_keywords: string[];
+          exclusion_accounts: string[];
+          exclusion_domains: string[];
+          platforms: string[];
+          languages: string[];
+          schedule: SearchSchedule;
+          interval_hours: number | null;
+          back_search_from: string | null;
+          back_search_to: string | null;
+          confidence_threshold: number;
+          linked_entity_ids: string[];
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          owner_id?: string | null;
+          category: string;
+          name: string;
+          status?: SearchStatus;
+          keywords: string;
+          approved_variants?: Json;
+          exclusion_keywords?: string[];
+          exclusion_accounts?: string[];
+          exclusion_domains?: string[];
+          platforms?: string[];
+          languages?: string[];
+          schedule?: SearchSchedule;
+          interval_hours?: number | null;
+          back_search_from?: string | null;
+          back_search_to?: string | null;
+          confidence_threshold?: number;
+          linked_entity_ids?: string[];
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          owner_id?: string | null;
+          category?: string;
+          name?: string;
+          status?: SearchStatus;
+          keywords?: string;
+          approved_variants?: Json;
+          exclusion_keywords?: string[];
+          exclusion_accounts?: string[];
+          exclusion_domains?: string[];
+          platforms?: string[];
+          languages?: string[];
+          schedule?: SearchSchedule;
+          interval_hours?: number | null;
+          back_search_from?: string | null;
+          back_search_to?: string | null;
+          confidence_threshold?: number;
+          linked_entity_ids?: string[];
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      search_template: {
+        Row: {
+          id: string;
+          category: string;
+          name: string;
+          description: string;
+          keywords: string;
+          exclusion_keywords: string[];
+          exclusion_accounts: string[];
+          exclusion_domains: string[];
+          platforms: string[];
+          languages: string[];
+          confidence_threshold: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          category: string;
+          name: string;
+          description?: string;
+          keywords?: string;
+          exclusion_keywords?: string[];
+          exclusion_accounts?: string[];
+          exclusion_domains?: string[];
+          platforms?: string[];
+          languages?: string[];
+          confidence_threshold?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          category?: string;
+          name?: string;
+          description?: string;
+          keywords?: string;
+          exclusion_keywords?: string[];
+          exclusion_accounts?: string[];
+          exclusion_domains?: string[];
+          platforms?: string[];
+          languages?: string[];
+          confidence_threshold?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      connector_config: {
+        Row: {
+          platform: string;
+          enabled: boolean;
+          rate_limit_per_minute: number;
+          daily_quota_units: number | null;
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          platform: string;
+          enabled?: boolean;
+          rate_limit_per_minute?: number;
+          daily_quota_units?: number | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          platform?: string;
+          enabled?: boolean;
+          rate_limit_per_minute?: number;
+          daily_quota_units?: number | null;
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      content_item_search: {
+        Row: {
+          id: string;
+          content_item_id: string;
+          search_id: string;
+          scan_run_id: string | null;
+          first_seen_at: string;
+          last_seen_at: string;
+        };
+        Insert: {
+          id?: string;
+          content_item_id: string;
+          search_id: string;
+          scan_run_id?: string | null;
+          first_seen_at?: string;
+          last_seen_at?: string;
+        };
+        Update: {
+          id?: string;
+          content_item_id?: string;
+          search_id?: string;
+          scan_run_id?: string | null;
+          first_seen_at?: string;
+          last_seen_at?: string;
+        };
+        Relationships: [];
+      };
+      match: {
+        Row: {
+          id: string;
+          client_id: string;
+          search_id: string;
+          content_item_id: string;
+          scan_run_id: string | null;
+          confidence: number;
+          status: MatchStatus;
+          why_matched: string;
+          labels: string[];
+          metadata: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          search_id: string;
+          content_item_id: string;
+          scan_run_id?: string | null;
+          confidence?: number;
+          status?: MatchStatus;
+          why_matched?: string;
+          labels?: string[];
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          search_id?: string;
+          content_item_id?: string;
+          scan_run_id?: string | null;
+          confidence?: number;
+          status?: MatchStatus;
+          why_matched?: string;
+          labels?: string[];
+          metadata?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      signal: {
+        Row: {
+          id: string;
+          match_id: string;
+          client_id: string;
+          signal_type: SignalType;
+          strength: number;
+          weight: number;
+          contribution: number;
+          detail: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          match_id: string;
+          client_id: string;
+          signal_type: SignalType;
+          strength?: number;
+          weight?: number;
+          contribution?: number;
+          detail?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          match_id?: string;
+          client_id?: string;
+          signal_type?: SignalType;
+          strength?: number;
+          weight?: number;
+          contribution?: number;
+          detail?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      exclusion_event: {
+        Row: {
+          id: string;
+          client_id: string;
+          search_id: string | null;
+          content_item_id: string | null;
+          rule_type: string;
+          rule_value: string;
+          detail: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          search_id?: string | null;
+          content_item_id?: string | null;
+          rule_type: string;
+          rule_value?: string;
+          detail?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          search_id?: string | null;
+          content_item_id?: string | null;
+          rule_type?: string;
+          rule_value?: string;
+          detail?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      match_decision: {
+        Row: {
+          id: string;
+          match_id: string;
+          client_id: string;
+          actor_id: string | null;
+          decision: MatchDecisionType;
+          reason_code: string;
+          reason: string;
+          labels: string[];
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          match_id: string;
+          client_id: string;
+          actor_id?: string | null;
+          decision: MatchDecisionType;
+          reason_code?: string;
+          reason?: string;
+          labels?: string[];
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          match_id?: string;
+          client_id?: string;
+          actor_id?: string | null;
+          decision?: MatchDecisionType;
+          reason_code?: string;
+          reason?: string;
+          labels?: string[];
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      match_comment: {
+        Row: {
+          id: string;
+          match_id: string;
+          client_id: string;
+          author_id: string | null;
+          body: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          match_id: string;
+          client_id: string;
+          author_id?: string | null;
+          body: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          match_id?: string;
+          client_id?: string;
+          author_id?: string | null;
+          body?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      suggested_exclusion: {
+        Row: {
+          id: string;
+          client_id: string;
+          search_id: string;
+          match_id: string | null;
+          rule_type: string;
+          rule_value: string;
+          reason: string;
+          status: SuggestedExclusionStatus;
+          created_by: string | null;
+          decided_by: string | null;
+          decided_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          search_id: string;
+          match_id?: string | null;
+          rule_type: string;
+          rule_value: string;
+          reason?: string;
+          status?: SuggestedExclusionStatus;
+          created_by?: string | null;
+          decided_by?: string | null;
+          decided_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          search_id?: string;
+          match_id?: string | null;
+          rule_type?: string;
+          rule_value?: string;
+          reason?: string;
+          status?: SuggestedExclusionStatus;
+          created_by?: string | null;
+          decided_by?: string | null;
+          decided_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      evidence_pack: {
+        Row: {
+          id: string;
+          match_id: string;
+          client_id: string;
+          version: number;
+          captured_by: string | null;
+          captured_at: string;
+          tool_version: string;
+          manifest: Json;
+          storage_bucket: string | null;
+          storage_path: string | null;
+          byte_size: number | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          match_id: string;
+          client_id: string;
+          version: number;
+          captured_by?: string | null;
+          captured_at?: string;
+          tool_version: string;
+          manifest?: Json;
+          storage_bucket?: string | null;
+          storage_path?: string | null;
+          byte_size?: number | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          match_id?: string;
+          client_id?: string;
+          version?: number;
+          captured_by?: string | null;
+          captured_at?: string;
+          tool_version?: string;
+          manifest?: Json;
+          storage_bucket?: string | null;
+          storage_path?: string | null;
+          byte_size?: number | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      evidence_file: {
+        Row: {
+          id: string;
+          pack_id: string;
+          kind: EvidenceFileKind;
+          file_name: string;
+          storage_bucket: string;
+          storage_path: string;
+          mime_type: string | null;
+          sha256: string;
+          byte_size: number;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          pack_id: string;
+          kind: EvidenceFileKind;
+          file_name: string;
+          storage_bucket: string;
+          storage_path: string;
+          mime_type?: string | null;
+          sha256: string;
+          byte_size: number;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          pack_id?: string;
+          kind?: EvidenceFileKind;
+          file_name?: string;
+          storage_bucket?: string;
+          storage_path?: string;
+          mime_type?: string | null;
+          sha256?: string;
+          byte_size?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      export_preset: {
+        Row: {
+          id: string;
+          client_id: string;
+          name: string;
+          format: ExportFormat;
+          columns: string[];
+          filters: Json;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          name: string;
+          format?: ExportFormat;
+          columns?: string[];
+          filters?: Json;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          name?: string;
+          format?: ExportFormat;
+          columns?: string[];
+          filters?: Json;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      period_report: {
+        Row: {
+          id: string;
+          client_id: string;
+          search_id: string | null;
+          title: string;
+          period_start: string;
+          period_end: string;
+          preset_id: string | null;
+          schedule_id: string | null;
+          status: ReportStatus;
+          filters: Json;
+          row_count: number | null;
+          storage_bucket: string | null;
+          storage_path: string | null;
+          sha256: string | null;
+          created_by: string | null;
+          approved_by: string | null;
+          approved_at: string | null;
+          sent_at: string | null;
+          error: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          search_id?: string | null;
+          title: string;
+          period_start: string;
+          period_end: string;
+          preset_id?: string | null;
+          schedule_id?: string | null;
+          status?: ReportStatus;
+          filters?: Json;
+          row_count?: number | null;
+          storage_bucket?: string | null;
+          storage_path?: string | null;
+          sha256?: string | null;
+          created_by?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
+          sent_at?: string | null;
+          error?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          search_id?: string | null;
+          title?: string;
+          period_start?: string;
+          period_end?: string;
+          preset_id?: string | null;
+          schedule_id?: string | null;
+          status?: ReportStatus;
+          filters?: Json;
+          row_count?: number | null;
+          storage_bucket?: string | null;
+          storage_path?: string | null;
+          sha256?: string | null;
+          created_by?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
+          sent_at?: string | null;
+          error?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      export_schedule: {
+        Row: {
+          id: string;
+          client_id: string;
+          preset_id: string;
+          name: string;
+          enabled: boolean;
+          cadence: "daily" | "weekly";
+          weekday: number | null;
+          hour_utc: number;
+          next_run_at: string | null;
+          last_run_at: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          preset_id: string;
+          name: string;
+          enabled?: boolean;
+          cadence: "daily" | "weekly";
+          weekday?: number | null;
+          hour_utc?: number;
+          next_run_at?: string | null;
+          last_run_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          preset_id?: string;
+          name?: string;
+          enabled?: boolean;
+          cadence?: "daily" | "weekly";
+          weekday?: number | null;
+          hour_utc?: number;
+          next_run_at?: string | null;
+          last_run_at?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      report_recipient: {
+        Row: {
+          id: string;
+          client_id: string;
+          method: RecipientVerificationMethod;
+          address: string;
+          display_name: string | null;
+          verified_at: string | null;
+          verification_code_hash: string | null;
+          verification_expires_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          method: RecipientVerificationMethod;
+          address: string;
+          display_name?: string | null;
+          verified_at?: string | null;
+          verification_code_hash?: string | null;
+          verification_expires_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          method?: RecipientVerificationMethod;
+          address?: string;
+          display_name?: string | null;
+          verified_at?: string | null;
+          verification_code_hash?: string | null;
+          verification_expires_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      report_delivery: {
+        Row: {
+          id: string;
+          report_id: string;
+          recipient_id: string;
+          status: "queued" | "sent" | "failed";
+          provider: string | null;
+          provider_message_id: string | null;
+          error: string | null;
+          sent_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          report_id: string;
+          recipient_id: string;
+          status?: "queued" | "sent" | "failed";
+          provider?: string | null;
+          provider_message_id?: string | null;
+          error?: string | null;
+          sent_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          report_id?: string;
+          recipient_id?: string;
+          status?: "queued" | "sent" | "failed";
+          provider?: string | null;
+          provider_message_id?: string | null;
+          error?: string | null;
+          sent_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      export_audit: {
+        Row: {
+          id: number;
+          client_id: string;
+          actor_id: string | null;
+          report_id: string | null;
+          action: string;
+          format: ExportFormat | null;
+          row_count: number | null;
+          filter: Json;
+          storage_path: string | null;
+          sha256: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: number;
+          client_id: string;
+          actor_id?: string | null;
+          report_id?: string | null;
+          action: string;
+          format?: ExportFormat | null;
+          row_count?: number | null;
+          filter?: Json;
+          storage_path?: string | null;
+          sha256?: string | null;
+          created_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -983,6 +1790,13 @@ export interface Database {
           updated_at: string;
         }>;
       };
+      enqueue_due_export_jobs: {
+        Args: {
+          p_now?: string;
+          p_limit?: number;
+        };
+        Returns: number;
+      };
     };
     Enums: {
       source_platform: SourcePlatform;
@@ -998,6 +1812,14 @@ export interface Database {
       app_role: AppRole;
       client_status: ClientStatus;
       job_status: JobStatus;
+      search_status: SearchStatus;
+      search_schedule: SearchSchedule;
+      match_status: MatchStatus;
+      signal_type: SignalType;
+      evidence_file_kind: EvidenceFileKind;
+      report_status: ReportStatus;
+      export_format: ExportFormat;
+      recipient_verification_method: RecipientVerificationMethod;
     };
     CompositeTypes: Record<string, never>;
   };

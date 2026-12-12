@@ -146,35 +146,32 @@ export class FfmpegMediaExtractionProvider implements MediaExtractionProvider {
 
       let audioArtifact: ExtractedAudioArtifact | null = null;
       if (audioExtracted) {
-        try {
-          const audioBuffer = await fs.readFile(audioPath);
-          if (audioBuffer.byteLength > 0) {
-            const audioHash = crypto
-              .createHash("sha256")
-              .update(audioBuffer)
-              .digest("hex");
-            const audioStoragePath = `${source.videoId}/audio.mp3`;
+        const audioBuffer = await fs.readFile(audioPath);
+        if (audioBuffer.byteLength > 0) {
+          const audioHash = crypto
+            .createHash("sha256")
+            .update(audioBuffer)
+            .digest("hex");
+          const audioStoragePath = `${source.videoId}/audio.mp3`;
 
-            const { error: uploadErr } = await admin.storage
-              .from(bucket)
-              .upload(audioStoragePath, audioBuffer, {
-                contentType: "audio/mpeg",
-                upsert: true,
-              });
-
-            if (!uploadErr) {
-              audioArtifact = {
-                storageBucket: bucket,
-                storagePath: audioStoragePath,
-                mimeType: "audio/mpeg",
-                byteSize: audioBuffer.byteLength,
-                sha256Hash: audioHash,
-                durationSeconds: null,
-              };
-            }
+          const { error: uploadErr } = await admin.storage
+            .from(bucket)
+            .upload(audioStoragePath, audioBuffer, {
+              contentType: "audio/mpeg",
+              upsert: true,
+            });
+          if (uploadErr) {
+            throw new Error(`Failed to persist extracted audio: ${uploadErr.message}`);
           }
-        } catch {
-          audioArtifact = null;
+
+          audioArtifact = {
+            storageBucket: bucket,
+            storagePath: audioStoragePath,
+            mimeType: "audio/mpeg",
+            byteSize: audioBuffer.byteLength,
+            sha256Hash: audioHash,
+            durationSeconds: null,
+          };
         }
       }
 
@@ -217,18 +214,19 @@ export class FfmpegMediaExtractionProvider implements MediaExtractionProvider {
             upsert: true,
           });
 
-        if (!frameErr) {
-          frames.push({
-            timestampMs,
-            storageBucket: bucket,
-            storagePath,
-            mimeType: "image/jpeg",
-            byteSize: frameBuffer.byteLength,
-            sha256Hash,
-            perceptualHash,
-            sceneChangeDetected,
-          });
+        if (frameErr) {
+          throw new Error(`Failed to persist extracted frame: ${frameErr.message}`);
         }
+        frames.push({
+          timestampMs,
+          storageBucket: bucket,
+          storagePath,
+          mimeType: "image/jpeg",
+          byteSize: frameBuffer.byteLength,
+          sha256Hash,
+          perceptualHash,
+          sceneChangeDetected,
+        });
       };
 
       for (let i = 0; i < intervalFiles.length; i += 1) {
@@ -269,7 +267,7 @@ export class FfmpegMediaExtractionProvider implements MediaExtractionProvider {
     const admin = createAdminSupabaseClient();
 
     // 1. Check for operator-uploaded permitted video clip in Supabase Storage.
-    const { data: uploadedClip } = await admin
+    const { data: uploadedClip, error: uploadedClipError } = await admin
       .from("video_assets")
       .select("storage_bucket, storage_path")
       .eq("video_id", source.videoId)
@@ -278,31 +276,39 @@ export class FfmpegMediaExtractionProvider implements MediaExtractionProvider {
       .limit(1)
       .maybeSingle();
 
+    if (uploadedClipError) {
+      throw new Error(`Failed to look up uploaded media: ${uploadedClipError.message}`);
+    }
+
     if (uploadedClip) {
       const { data: blob, error } = await admin.storage
         .from(uploadedClip.storage_bucket)
         .download(uploadedClip.storage_path);
 
-      if (!error && blob) {
-        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), `rie-clip-${source.videoId}-`));
-        const ext = path.extname(uploadedClip.storage_path) || ".mp4";
-        const localPath = path.join(tempDir, `source${ext}`);
-        try {
-          await fs.writeFile(localPath, Buffer.from(await blob.arrayBuffer()));
-          return await this.extractFromLocalFile(source, localPath, options);
-        } finally {
-          await fs.rm(tempDir, { recursive: true, force: true });
-        }
+      if (error || !blob) {
+        throw new Error(`Failed to download uploaded media: ${error?.message ?? "No file returned."}`);
+      }
+      const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), `rie-clip-${source.videoId}-`));
+      const ext = path.extname(uploadedClip.storage_path) || ".mp4";
+      const localPath = path.join(tempDir, `source${ext}`);
+      try {
+        await fs.writeFile(localPath, Buffer.from(await blob.arrayBuffer()));
+        return await this.extractFromLocalFile(source, localPath, options);
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
       }
     }
 
     // 2. Check for permitted Meta Graph mediaUrl in raw_metadata.
     if (source.accessMethod === "meta_permitted_api") {
-      const { data: videoRow } = await admin
+      const { data: videoRow, error: videoRowError } = await admin
         .from("discovered_videos")
         .select("raw_metadata")
         .eq("id", source.videoId)
         .maybeSingle();
+      if (videoRowError) {
+        throw new Error(`Failed to load permitted Meta media metadata: ${videoRowError.message}`);
+      }
 
       const rawMeta =
         videoRow?.raw_metadata && typeof videoRow.raw_metadata === "object"
@@ -313,17 +319,18 @@ export class FfmpegMediaExtractionProvider implements MediaExtractionProvider {
 
       if (mediaUrl) {
         const res = await fetch(mediaUrl, { cache: "no-store" });
-        if (res.ok) {
-          const tempDir = await fs.mkdtemp(
-            path.join(os.tmpdir(), `rie-meta-${source.videoId}-`),
-          );
-          const localPath = path.join(tempDir, "meta-media.mp4");
-          try {
-            await fs.writeFile(localPath, Buffer.from(await res.arrayBuffer()));
-            return await this.extractFromLocalFile(source, localPath, options);
-          } finally {
-            await fs.rm(tempDir, { recursive: true, force: true });
-          }
+        if (!res.ok) {
+          throw new Error(`Failed to download permitted Meta media: HTTP ${res.status}.`);
+        }
+        const tempDir = await fs.mkdtemp(
+          path.join(os.tmpdir(), `rie-meta-${source.videoId}-`),
+        );
+        const localPath = path.join(tempDir, "meta-media.mp4");
+        try {
+          await fs.writeFile(localPath, Buffer.from(await res.arrayBuffer()));
+          return await this.extractFromLocalFile(source, localPath, options);
+        } finally {
+          await fs.rm(tempDir, { recursive: true, force: true });
         }
       }
     }

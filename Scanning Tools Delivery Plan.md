@@ -1,11 +1,17 @@
 # Scanning Tools — Delivery Plan (Sprints · Deliverables · Milestones · SDLC)
 
 Dec 8, 2026 · Companion to **Scanning Tools User Flow and PRD.md**
-Status: **DRAFT — for confirmation. No code is written until this is approved.**
+Status: **Historical baseline plan. Implementation has since advanced; verify current status against code, migrations, and tests.**
 
-This is the single working plan for the pivot from the current single-target prototype
+This is the baseline plan for the pivot from the current single-target prototype
 (`reputation-intelligence-engine`, hardcoded to Acharya Prashant) into the production-grade,
 multi-tenant **Scanning Tools** product described in the PRD.
+
+### Current implementation notes (Dec 12, 2026)
+- Client search-count and daily scan limits are database-enforced in migration `0023_client_quota_enforcement.sql`; monthly spend remains unmetered and is not enforced.
+- Search-backed scans chain through media extraction, transcription, and detection. Extraction only processes permitted/local media, uses YouTube captions when available, and continues with an explicit warning when media enrichment is unavailable.
+- Reports include decision-maker/time, live status, match confidence, account links, evidence-pack download links, and evidence file hashes; migration `0024_report_live_status.sql` adds the live-status field.
+- Migrations `0023` and `0024` and their SQL tests have not yet been confirmed against the live database. OTP/email/SMS delivery remains dependent on provider configuration.
 
 ---
 
@@ -211,6 +217,7 @@ One **connector per platform** behind a common interface: `search`, `fetchPost`,
 - **Scope:** EX-1…EX-5; Screen E; Q1, Q11.
 - **Deliverables:** CSV/Excel of the filtered view with **no row cap**; large exports as background jobs; fixed column set + per-export columns + saved presets; scheduled exports; export logging; report screen (build from confirmed matches for a period) with **team-lead approval**; **emailed summary to OTP-verified email + mobile**.
 - **Exit criteria:** Team lead can approve and send a period report; a scheduled weekly export runs unattended.
+- **Verification status:** Report correctness, filters/columns, tenant safeguards and idempotent schedule enqueue are implemented. Forward-only migrations `0022_sprint7_integrity.sql`, `0023_client_quota_enforcement.sql`, and `0024_report_live_status.sql` are present. Sprint 7 is not production-verified until migrations are confirmed applied and the RLS suite passes against the database. OTP/email/SMS provider setup and live delivery remain deferred; do not treat delivery as verified.
 
 ### Sprint 8 — Mobile, alerts & ops hardening
 - **Goal:** Close Phase 1 and reach "in daily use".
@@ -294,9 +301,9 @@ One **connector per platform** behind a common interface: `search`, `fetchPost`,
 
 ## 12. Next step
 
-1. **Review this plan.**
+1. Reconcile this historical baseline with the current code, migrations, and test results.
 2. Confirm or override the assumptions in §2.2 and the open decisions in §11.
-3. On approval, **start Sprint 0** (multi-tenant foundation) — first PR: client/user/assignment tables + `client_id` rollout + RLS isolation tests.
+3. Use current implementation notes and verification gates—not the original Sprint 0 kickoff text—as the remaining-work checklist.
 
 ---
 
@@ -341,8 +348,8 @@ Telegram (legal-gated) · third-party data vendors/scrapers (out of scope P1) ·
 2. Evidence storage (write-once, versioned) — grows silently, never shrinks inside retention.
 3. Genuinely new vendors: email/OTP (incl. SMS) + X API + possible paid OCR.
 
-> **Cost controls are built into the plan**, not bolted on: per-client quotas live on the `clients` table (`max_searches`, `max_scans_per_day`, `monthly_spend_cap_cents`) and are enforced at the queue layer (Sprint 0 queue + Sprint 8 hardening).
+> Search-count and daily scan caps are enforced in the database. `monthly_spend_cap_cents` is currently stored but not enforced: provider usage and price attribution must be defined before a monetary cap can be enforced reliably. Connector API-unit quotas are separate from spend caps.
 
 ---
 
-_No code will be written until you confirm._
+_This document records the baseline plan; implementation and verification status must be kept current._

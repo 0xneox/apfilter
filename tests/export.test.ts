@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
 import type { EnrichedDiscoveryItem } from "@/modules/discovery/queries";
 import {
+  buildAccountLink,
   buildCsvString,
   buildXlsxBuffer,
   type ExportIntelligenceRow,
@@ -10,6 +11,13 @@ import {
   buildOrmTrackerDatasets,
   buildOrmTrackerXlsxBuffer,
 } from "@/modules/export/orm-tracker";
+import {
+  confirmedMatchIdsForPeriod,
+  filterReportRows,
+  matchConfidenceInRange,
+  nextScheduledRun,
+  reportCategory,
+} from "@/modules/export/report";
 import { isOfficialChannel } from "@/modules/targets/official-channels";
 
 const SAMPLE_ROWS: ExportIntelligenceRow[] = [
@@ -22,8 +30,10 @@ const SAMPLE_ROWS: ExportIntelligenceRow[] = [
     originalUrl: "https://www.youtube.com/shorts/abc123xyz",
     accessMethod: "youtube_data_api",
     ingestionStatus: "analyzed",
+    liveStatus: "unknown",
     publishedAt: "2026-12-01T10:00:00Z",
     discoveredAt: "2026-12-06T03:00:00Z",
+    matchConfidence: 0.91,
     isAboutTarget: true,
     identityConfidence: 0.94,
     category: "MEME",
@@ -33,11 +43,57 @@ const SAMPLE_ROWS: ExportIntelligenceRow[] = [
     evidenceSummary: "[OCR_TEXT @ 0:04] आचार्य प्रशान्त meme",
     claimsSummary: "",
     latestReviewDecision: "CONFIRMED",
+    decisionMaker: "Analyst",
+    decisionAt: "2026-12-07T10:00:00Z",
+    accountLink: "https://www.youtube.com/channel/UCabc",
+    evidencePackLink: "/api/matches/match-1/evidence/pack-1/download",
+    evidenceHashes: "screenshot.jpg: abc123",
     aiDetection: "",
   },
 ];
 
+describe("Sprint 7 scheduled report cadence", () => {
+  it("plans the next daily run at the configured UTC hour", () => {
+    const now = new Date("2026-12-10T10:00:00.000Z");
+    const next = nextScheduledRun("daily", now, 6);
+    expect(next.toISOString()).toBe("2026-12-11T06:00:00.000Z");
+  });
+
+  it("plans the next weekly run on the selected weekday", () => {
+    const now = new Date("2026-12-10T10:00:00.000Z");
+    const next = nextScheduledRun("weekly", now, 6, 1);
+    expect(next.toISOString()).toBe("2026-12-14T06:00:00.000Z");
+  });
+
+  it("moves a same-weekday run into the following week", () => {
+    const now = new Date("2026-12-10T10:00:00.000Z");
+    const next = nextScheduledRun("weekly", now, 6, 3);
+    expect(next.toISOString()).toBe("2026-12-16T06:00:00.000Z");
+  });
+});
+
 describe("intelligence export formatter", () => {
+  it("uses only selected columns in report CSV output", () => {
+    const csv = buildCsvString(SAMPLE_ROWS, ["title", "category"]);
+    expect(csv).toContain("Title,Category");
+    expect(csv).toContain("Acharya Prashant Meme");
+    expect(csv).not.toContain("Original URL");
+  });
+
+  it("uses only selected columns in report XLSX output", async () => {
+    const buffer = await buildXlsxBuffer(SAMPLE_ROWS, ["category", "title"]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(
+      buffer.buffer.slice(
+        buffer.byteOffset,
+        buffer.byteOffset + buffer.byteLength,
+      ) as ArrayBuffer,
+    );
+    const sheet = workbook.getWorksheet("Reputation Intelligence");
+    expect(sheet?.getRow(1).values).toEqual([undefined, "Category", "Title"]);
+    expect(sheet?.getRow(2).values).toEqual([undefined, "MEME", SAMPLE_ROWS[0]?.title]);
+  });
+
   it("builds UTF-8 BOM CSV with escaped quotes and Devanagari text", () => {
     const csv = buildCsvString(SAMPLE_ROWS);
     expect(csv.startsWith("\uFEFF")).toBe(true);
@@ -46,6 +102,53 @@ describe("intelligence export formatter", () => {
     expect(csv).toContain('"आचार्य प्रशान्त - Acharya Prashant Meme ""Test"""');
     expect(csv).toContain("MEME");
     expect(csv).toContain("AI Detection");
+    expect(csv).toContain("Decision Maker");
+    expect(csv).toContain("Evidence SHA-256");
+    expect(csv).toContain("unknown");
+  });
+
+  it("builds safe account profile links only when the platform identity is valid", () => {
+    expect(buildAccountLink({
+      platform: "youtube",
+      channel_id: "UCabc",
+      channel_name: "Channel",
+    })).toBe("https://www.youtube.com/channel/UCabc");
+    expect(buildAccountLink({
+      platform: "instagram",
+      channel_id: null,
+      channel_name: "@example.handle",
+    })).toBe("https://www.instagram.com/example.handle/");
+    expect(buildAccountLink({
+      platform: "instagram",
+      channel_id: null,
+      channel_name: "javascript:alert(1)",
+    })).toBe("");
+  });
+
+  describe("Sprint 7 report data correctness", () => {
+    it("uses the latest confirming decision timestamp, not match creation time", () => {
+      const start = "2026-12-01T00:00:00.000Z";
+      const end = "2026-12-31T23:59:59.999Z";
+      const rows = [
+        { match_id: "in-period", decision: "confirmed", created_at: "2026-12-10T12:00:00.000Z" },
+        { match_id: "in-period", decision: "dismissed", created_at: "2026-12-20T12:00:00.000Z" },
+        { match_id: "still-confirmed", decision: "confirmed", created_at: "2026-12-11T12:00:00.000Z" },
+        { match_id: "after-period", decision: "confirmed", created_at: "2027-01-02T12:00:00.000Z" },
+      ] as const;
+      expect(confirmedMatchIdsForPeriod([...rows], start, end)).toEqual(["still-confirmed"]);
+    });
+
+    it("does not mistake search categories for content classification", () => {
+      expect(reportCategory("MEME")).toBe("MEME");
+      expect(reportCategory("defamation")).toBe("UNANALYZED");
+    });
+
+    it("applies platform/category and match-confidence filters", () => {
+      expect(filterReportRows(SAMPLE_ROWS, { platform: "youtube", category: "MEME" })).toHaveLength(1);
+      expect(filterReportRows(SAMPLE_ROWS, { platform: "instagram" })).toHaveLength(0);
+      expect(matchConfidenceInRange(0.7, { minConfidence: 0.6, maxConfidence: 0.8 })).toBe(true);
+      expect(matchConfidenceInRange(0.9, { maxConfidence: 0.8 })).toBe(false);
+    });
   });
 
   it("builds a valid XLSX workbook readable by ExcelJS", async () => {
@@ -77,6 +180,7 @@ describe("intelligence export formatter", () => {
   it("builds a clean 6-tab ORM Tracker workbook excluding official channels from adverse tabs", async () => {
     const baseVideo = {
       target_id: "t-1",
+      client_id: null,
       scan_run_id: null,
       platform: "youtube" as const,
       access_method: "youtube_data_api" as const,
@@ -86,6 +190,7 @@ describe("intelligence export formatter", () => {
       is_short: true,
       language: "hi",
       ingestion_status: "analyzed" as const,
+      live_status: "unknown" as const,
       duplicate_of_video_id: null,
       retry_count: 0,
       last_error: null,
@@ -93,6 +198,7 @@ describe("intelligence export formatter", () => {
       created_at: "2026-12-06T03:00:00Z",
       updated_at: "2026-12-06T03:00:00Z",
       stats_refreshed_at: null,
+      last_seen_at: "2026-12-06T03:00:00Z",
     };
 
     const items: EnrichedDiscoveryItem[] = [

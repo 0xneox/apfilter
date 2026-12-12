@@ -3,10 +3,13 @@ import { redirect } from "next/navigation";
 import {
   Activity,
   Database,
+  ListChecks,
   LogOut,
+  Plug,
+  PlusCircle,
   Search,
   Shield,
-  Target,
+  FileSpreadsheet,
 } from "lucide-react";
 import { getEnvironmentStatus } from "@/lib/env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -57,14 +60,14 @@ export default async function ConsoleLayout({
                 className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white"
               >
                 <Activity className="h-3.5 w-3.5" />
-                Overview
+                Dashboard
               </Link>
               <Link
-                href="/console/target"
+                href="/console/scans/new"
                 className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white"
               >
-                <Target className="h-3.5 w-3.5" />
-                Target Profile
+                <PlusCircle className="h-3.5 w-3.5" />
+                New scan
               </Link>
               <Link
                 href="/console/discoveries"
@@ -72,6 +75,27 @@ export default async function ConsoleLayout({
               >
                 <Search className="h-3.5 w-3.5" />
                 Discoveries
+              </Link>
+              <Link
+                href="/console/review"
+                className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white"
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                Review
+              </Link>
+              <Link
+                href="/console/connectors"
+                className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white"
+              >
+                <Plug className="h-3.5 w-3.5" />
+                Connectors
+              </Link>
+              <Link
+                href="/console/reports"
+                className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800/70 hover:text-white"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Reports
               </Link>
               <Link
                 href="/api/health"
