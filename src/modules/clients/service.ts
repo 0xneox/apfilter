@@ -131,7 +131,9 @@ function collectMapValues(target: Set<string>, map: Json): void {
  * entities. Used to seed a search's exclusion_accounts so official accounts are
  * excluded from matches by default.
  */
-export function collectOfficialExclusions(entities: ProtectedEntityRow[]): string[] {
+export function collectOfficialExclusions(
+  entities: Array<Pick<ProtectedEntityRow, "handles" | "official_accounts">>,
+): string[] {
   const accounts = new Set<string>();
   for (const entity of entities) {
     collectMapValues(accounts, entity.handles);

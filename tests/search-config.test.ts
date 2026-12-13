@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/lib/supabase/types";
 import {
   collectTerms,
   evaluateBooleanQuery,
@@ -11,6 +13,7 @@ import {
   buildSearchQueryTexts,
   buildSearchRow,
   buildVariantPreview,
+  getSearchByClientAndName,
   searchNameConflictError,
 } from "@/modules/search/service";
 import { listSearchTemplates } from "@/modules/search/templates";
@@ -40,6 +43,30 @@ describe("search creation errors", () => {
       }),
     ).toBeNull();
     expect(searchNameConflictError({ code: "08006", message: "connection failed" })).toBeNull();
+  });
+});
+
+describe("existing client search lookup", () => {
+  it("finds the existing search by both client and exact name", async () => {
+    const chain = {
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { id: "search-1", name: "Sadhguru" },
+        error: null,
+      }),
+    };
+    const supabase = {
+      from: vi.fn().mockReturnValue(chain),
+    } as unknown as SupabaseClient<Database>;
+
+    await expect(getSearchByClientAndName(supabase, CLIENT_ID, "Sadhguru")).resolves.toEqual({
+      id: "search-1",
+      name: "Sadhguru",
+    });
+    expect(supabase.from).toHaveBeenCalledWith("search");
+    expect(chain.eq).toHaveBeenNthCalledWith(1, "client_id", CLIENT_ID);
+    expect(chain.eq).toHaveBeenNthCalledWith(2, "name", "Sadhguru");
   });
 });
 

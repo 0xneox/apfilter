@@ -6,6 +6,8 @@ import {
   parseJsonObjectFromModelText,
 } from "@/modules/classification/prompts";
 import { StructuredClassificationOutputSchema } from "@/modules/providers/types";
+import { INITIAL_TARGET_SLUG } from "@/modules/targets/defaults";
+import { isOfficialChannelForTarget } from "@/modules/targets/official-channels";
 
 describe("target identity resolution & classification prompt", () => {
   it("embeds Acharya Prashant aliases and anti-facial-only rule into the prompt", () => {
@@ -38,7 +40,44 @@ describe("target identity resolution & classification prompt", () => {
     expect(prompt).toContain("Advait_Prashant");
     expect(prompt).toContain("acharyaprashant.org");
     expect(prompt).toContain("NEVER identify solely by facial resemblance");
-    expect(prompt).toContain("Official / Affiliated Channel & Rhetorical-Title Rule");
+    expect(prompt).toContain("Official / Affiliated Account & Rhetorical-Title Rule");
+  });
+
+  it("uses configured identity and official accounts without injecting Acharya-specific rules", () => {
+    const prompt = buildClassificationPrompt({
+      videoId: "vid-2",
+      canonicalUrl: "https://www.youtube.com/watch?v=example",
+      title: "Public figure discusses a new project",
+      description: "",
+      channelName: "News",
+      transcriptText: "",
+      transcriptSegments: [],
+      ocrTextEntries: [],
+      visualSummary: "",
+      visionFindings: [],
+      target: {
+        id: "search-2",
+        slug: "search-search-2",
+        primaryName: "Baba Ramdev",
+        aliases: ["Swami Ramdev"],
+        officialAccounts: ["@patanjali"],
+        contextKeywords: ["Patanjali"],
+        exclusionKeywords: [],
+        disambiguationNotes: "",
+      },
+    });
+
+    expect(prompt).toContain("Primary Name: Baba Ramdev");
+    expect(prompt).toContain("configured accounts as verified official/affiliated accounts: @patanjali");
+    expect(prompt).not.toContain("Acharya Prashant");
+    expect(prompt).not.toContain("PrashantAdvait");
+  });
+
+  it("does not apply the seeded official-channel list to other targets", () => {
+    const channel = { channelHandle: "@shriprashant" };
+
+    expect(isOfficialChannelForTarget(INITIAL_TARGET_SLUG, channel)).toBe(true);
+    expect(isOfficialChannelForTarget("baba-ramdev", channel)).toBe(false);
   });
 
   it("parses JSON objects wrapped in markdown code fences", () => {

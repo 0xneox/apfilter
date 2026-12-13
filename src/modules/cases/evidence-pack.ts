@@ -27,6 +27,7 @@ export interface EvidencePackVideoInput {
   platformVideoId: string;
   channelName: string | null;
   channelId: string | null;
+  channelCountry?: string | null;
   publishedAt: string | null;
   discoveredAt: string;
   accessMethod: string;
@@ -320,6 +321,9 @@ export function renderNoticeHtml(manifest: EvidencePackManifest): string {
   <tr><th>Platform</th><td>${escapeHtml(video.platform)}</td></tr>
   <tr><th>Platform video ID</th><td>${escapeHtml(video.platformVideoId)}</td></tr>
   <tr><th>Channel / Account</th><td>${escapeHtml(video.channelName ?? "Unknown")}</td></tr>
+  ${video.platform === "youtube" && video.channelCountry
+    ? `<tr><th>Channel country</th><td>${escapeHtml(video.channelCountry)}</td></tr>`
+    : ""}
   <tr><th>Published</th><td>${escapeHtml(video.publishedAt ?? "Unknown")}</td></tr>
   <tr><th>Discovered</th><td>${escapeHtml(video.discoveredAt)}</td></tr>
   <tr><th>Access method</th><td>${escapeHtml(video.accessMethod)}</td></tr>
@@ -571,6 +575,12 @@ export async function generateEvidencePack(
     platformVideoId: video.platform_video_id,
     channelName: video.channel_name,
     channelId: video.channel_id,
+    channelCountry:
+      video.platform === "youtube" && video.raw_metadata && typeof video.raw_metadata === "object"
+        && !Array.isArray(video.raw_metadata)
+        && typeof (video.raw_metadata as Record<string, unknown>).channelCountry === "string"
+        ? (video.raw_metadata as Record<string, string>).channelCountry
+        : null,
     publishedAt: video.published_at,
     discoveredAt: video.discovered_at,
     accessMethod: video.access_method,

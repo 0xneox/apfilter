@@ -30,7 +30,7 @@ export default async function TargetProfilePage() {
             </p>
             <p className="mt-1 text-xs text-amber-200/80">
               {workspace.error ??
-                "Apply Supabase migrations (0001_initial_schema.sql and 0002_seed_initial_target.sql) to seed Acharya Prashant."}
+                "Apply the Supabase migrations to seed the initial target profile."}
             </p>
           </div>
         </div>

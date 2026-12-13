@@ -41,7 +41,7 @@ export function MediaUploadForm({ videoId }: MediaUploadFormProps) {
         setError(payload.error ?? "Upload failed.");
       } else {
         setFeedback(
-          `Uploaded permitted clip (${payload.storagePath}). Click "Run / Re-run AI Analysis" above (or let the worker run) to extract frames, Whisper audio transcript, OCR, and classification.`,
+          `Uploaded permitted clip (${payload.storagePath}). Click "Run / Re-run AI Analysis" above (or let the worker run) to extract frames, Sarvam audio transcript, OCR, and classification.`,
         );
         setFile(null);
         router.refresh();
@@ -60,10 +60,10 @@ export function MediaUploadForm({ videoId }: MediaUploadFormProps) {
     >
       <div className="flex items-center gap-2 text-sm font-semibold text-white">
         <Upload className="h-4 w-4 text-sky-400" />
-        Upload Permitted Video / Audio Clip (Worker FFmpeg + Whisper + Vision)
+        Upload Permitted Video / Audio Clip (Worker FFmpeg + Sarvam + Vision)
       </div>
       <p className="text-xs text-slate-400">
-        Supply a permitted video or audio file (max 50 MB) for deep FFmpeg frame/scene extraction, OpenAI Whisper transcription, Gemini Vision OCR, and perceptual duplicate hashing.
+        Supply a permitted video or audio file (max 50 MB) for FFmpeg frame/scene extraction, Sarvam transcription and vision/OCR, and perceptual duplicate hashing.
       </p>
 
       <div className="flex flex-wrap items-center gap-3">

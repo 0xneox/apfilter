@@ -2,10 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getServerEnv } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
-import {
-  MonitoringCycleInProgressError,
-  runMonitoringCycle,
-} from "@/modules/monitoring/runner";
+import { runScheduledMonitoringCycles } from "@/modules/monitoring/runner";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -45,12 +42,12 @@ async function handleCronMonitor(request: Request) {
   }
 
   try {
-    const report = await runMonitoringCycle();
-    return NextResponse.json({ ok: true, report }, { status: 200 });
+    const report = await runScheduledMonitoringCycles();
+    return NextResponse.json(
+      { ok: report.failures.length === 0, report },
+      { status: report.failures.length > 0 ? 207 : 200 },
+    );
   } catch (error) {
-    if (error instanceof MonitoringCycleInProgressError) {
-      return NextResponse.json({ error: error.message }, { status: 409 });
-    }
     const message = error instanceof Error ? error.message : "Monitoring cycle failed";
     logger.error("Cron monitoring cycle failed", { error: message });
     return NextResponse.json({ error: message }, { status: 500 });

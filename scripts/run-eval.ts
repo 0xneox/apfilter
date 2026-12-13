@@ -1,8 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getEnvironmentStatus } from "@/lib/env";
-import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
-import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
 import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import {
   evaluateClassificationPredictions,
@@ -26,14 +24,10 @@ async function main(): Promise<void> {
   const envStatus = getEnvironmentStatus();
   const classifier = envStatus.sarvamConfigured
     ? new SarvamClassificationProvider()
-    : envStatus.openaiConfigured
-      ? new OpenAIClassificationProvider()
-      : envStatus.geminiConfigured
-        ? new GeminiClassificationProvider()
-        : null;
+    : null;
 
   if (!classifier) {
-    console.error("Set SARVAM_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY to run the live evaluation.");
+    console.error("Set SARVAM_API_KEY to run the live evaluation.");
     process.exitCode = 1;
     return;
   }

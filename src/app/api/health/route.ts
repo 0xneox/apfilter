@@ -42,8 +42,6 @@ export async function GET() {
         supabasePublicConfigured: envStatus.supabasePublicConfigured,
         supabaseAdminConfigured: envStatus.supabaseAdminConfigured,
         youtubeConfigured: envStatus.youtubeConfigured,
-        geminiConfigured: envStatus.geminiConfigured,
-        openaiConfigured: envStatus.openaiConfigured,
         sarvamConfigured: envStatus.sarvamConfigured,
         metaConfigured: envStatus.metaConfigured,
         googleSyncConfigured: envStatus.googleSyncConfigured,

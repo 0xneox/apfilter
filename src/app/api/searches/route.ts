@@ -2,11 +2,16 @@ import { NextResponse } from "next/server";
 import { AppError } from "@/lib/errors";
 import { getApiActor, isAdmin } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
+import type { Database } from "@/lib/supabase/types";
 import { recordAuditEvent } from "@/modules/audit/service";
 import { collectOfficialExclusions, listProtectedEntities } from "@/modules/clients/service";
 import { clientQuotaErrorResponse } from "@/modules/clients/quota-errors";
 import { createSearchSchema } from "@/modules/search/schema";
-import { createSearch, listSearches } from "@/modules/search/service";
+import {
+  createSearch,
+  getSearchByClientAndName,
+  listSearches,
+} from "@/modules/search/service";
 
 const logger = createLogger("api-searches");
 
@@ -54,7 +59,24 @@ export async function POST(request: Request) {
       exclusionAccounts: [...new Set([...parsed.data.exclusionAccounts, ...autoExclusions])],
     };
 
-    const search = await createSearch(actor.supabase, input);
+    let search: Database["public"]["Tables"]["search"]["Row"];
+    try {
+      search = await createSearch(actor.supabase, input);
+    } catch (error) {
+      if (error instanceof AppError && error.code === "SEARCH_NAME_CONFLICT") {
+        const existingSearch = await getSearchByClientAndName(
+          actor.supabase,
+          parsed.data.clientId,
+          parsed.data.name,
+        );
+        return NextResponse.json(
+          { error: error.message, existingSearch },
+          { status: error.statusCode },
+        );
+      }
+      throw error;
+    }
+
     await recordAuditEvent(actor.supabase, {
       action: "search.created",
       clientId: search.client_id,

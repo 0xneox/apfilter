@@ -8,7 +8,7 @@ import {
 
 const logger = createLogger("api-analyze-video");
 
-// Enqueue-only endpoint. The heavy FFmpeg / Whisper / vision / classifier work
+// Enqueue-only endpoint. The heavy FFmpeg / Sarvam STT / vision / classifier work
 // runs on the dedicated worker (`analyzePendingVideosForTarget`), never inside
 // a serverless request. We simply reset the video to a pending state so the
 // worker's next analyze-pending cycle picks it up, which avoids Vercel timeouts.

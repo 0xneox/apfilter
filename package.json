@@ -14,6 +14,7 @@
     "worker:once": "tsx scripts/worker.ts --once",
     "eval": "tsx scripts/run-eval.ts",
     "refresh-stats": "tsx scripts/refresh-stats.ts",
+    "backfill-embeddings": "tsx scripts/backfill-sarvam-embeddings.ts",
     "import-tracker": "tsx scripts/import-tracker.ts",
     "harvest": "tsx scripts/harvest.ts"
   },

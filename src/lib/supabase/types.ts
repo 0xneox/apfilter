@@ -482,6 +482,7 @@ export interface Database {
           prompt_version: string;
           raw_output: Json;
           embedding: string | null;
+          embedding_sarvam: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -505,6 +506,7 @@ export interface Database {
           prompt_version?: string;
           raw_output?: Json;
           embedding?: string | null;
+          embedding_sarvam?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -528,6 +530,7 @@ export interface Database {
           prompt_version?: string;
           raw_output?: Json;
           embedding?: string | null;
+          embedding_sarvam?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -1741,7 +1744,7 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
-      search_analyses_semantic: {
+      search_analyses_semantic_sarvam: {
         Args: {
           query_embedding: string;
           match_target_id?: string | null;

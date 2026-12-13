@@ -17,6 +17,9 @@ export const EXPORT_COLUMN_KEYS = [
   "ingestionStatus",
   "liveStatus",
   "publishedAt",
+  "views",
+  "comments",
+  "channelCountry",
   "discoveredAt",
   "matchConfidence",
   "aiSummary",
@@ -28,6 +31,7 @@ export const EXPORT_COLUMN_KEYS = [
   "decisionAt",
   "accountLink",
   "evidencePackLink",
+  "screenshotStatus",
   "evidenceHashes",
   "aiDetection",
 ] as const;

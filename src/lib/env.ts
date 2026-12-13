@@ -25,8 +25,6 @@ export const PublicEnvSchema = z.object({
 export const ServerEnvSchema = PublicEnvSchema.extend({
   SUPABASE_SERVICE_ROLE_KEY: nonEmptyOptionalString,
   YOUTUBE_DATA_API_KEY: nonEmptyOptionalString,
-  GEMINI_API_KEY: nonEmptyOptionalString,
-  OPENAI_API_KEY: nonEmptyOptionalString,
   SARVAM_API_KEY: nonEmptyOptionalString,
   META_APP_ID: nonEmptyOptionalString,
   META_APP_SECRET: nonEmptyOptionalString,
@@ -64,8 +62,6 @@ export interface EnvironmentStatus {
   supabasePublicConfigured: boolean;
   supabaseAdminConfigured: boolean;
   youtubeConfigured: boolean;
-  geminiConfigured: boolean;
-  openaiConfigured: boolean;
   sarvamConfigured: boolean;
   metaConfigured: boolean;
   googleSyncConfigured: boolean;
@@ -152,8 +148,7 @@ export function getEnvironmentStatus(
 
   const missingPipelineVars: string[] = [];
   if (!env.YOUTUBE_DATA_API_KEY) missingPipelineVars.push("YOUTUBE_DATA_API_KEY");
-  if (!env.GEMINI_API_KEY) missingPipelineVars.push("GEMINI_API_KEY");
-  if (!env.OPENAI_API_KEY) missingPipelineVars.push("OPENAI_API_KEY");
+  if (!env.SARVAM_API_KEY) missingPipelineVars.push("SARVAM_API_KEY");
   if (!env.META_APP_ID) missingPipelineVars.push("META_APP_ID");
   if (!env.META_APP_SECRET) missingPipelineVars.push("META_APP_SECRET");
   if (!env.META_ACCESS_TOKEN) missingPipelineVars.push("META_ACCESS_TOKEN");
@@ -166,8 +161,6 @@ export function getEnvironmentStatus(
       env.NEXT_PUBLIC_SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY,
     ),
     youtubeConfigured: Boolean(env.YOUTUBE_DATA_API_KEY),
-    geminiConfigured: Boolean(env.GEMINI_API_KEY),
-    openaiConfigured: Boolean(env.OPENAI_API_KEY),
     sarvamConfigured: Boolean(env.SARVAM_API_KEY),
     metaConfigured: Boolean(
       env.META_APP_ID && env.META_APP_SECRET && env.META_ACCESS_TOKEN,

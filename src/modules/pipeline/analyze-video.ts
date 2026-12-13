@@ -2,11 +2,10 @@ import { getEnvironmentStatus } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import type { Json } from "@/lib/supabase/types";
-import { classifyWithFallback } from "@/modules/classification/classify";
+import { classifyWithSarvam } from "@/modules/classification/classify";
 import { applyLowEvidenceGate } from "@/modules/classification/evidence-gate";
-import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
+import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import { applyStanceHarmGate } from "@/modules/classification/harm-gate";
-import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
 import {
   ADVERSE_CATEGORIES,
   CLASSIFICATION_PROMPT_VERSION,
@@ -21,11 +20,13 @@ import {
 import type { ClassificationProvider } from "@/modules/providers/classification";
 import type { TranscriptSegment } from "@/modules/providers/transcription";
 import type { VisionProvider } from "@/modules/providers/vision";
-import { OpenAIWhisperTranscriptionProvider } from "@/modules/transcription/openai-whisper";
 import { SarvamTranscriptionProvider } from "@/modules/transcription/sarvam-stt";
-import { matchOfficialChannel } from "@/modules/targets/official-channels";
-import { GeminiVisionProvider } from "@/modules/vision/gemini-vision";
-import { OpenAIVisionProvider } from "@/modules/vision/openai-vision";
+import {
+  isOfficialChannelForTarget,
+  OFFICIAL_CHANNELS,
+} from "@/modules/targets/official-channels";
+import { INITIAL_TARGET_SLUG } from "@/modules/targets/defaults";
+import { SarvamVisionProvider } from "@/modules/vision/sarvam-vision";
 
 const logger = createLogger("analysis-pipeline");
 
@@ -41,24 +42,12 @@ export interface VideoAnalysisExecutionResult {
 
 function resolveConfiguredVisionProvider(): VisionProvider | null {
   const envStatus = getEnvironmentStatus();
-  if (envStatus.openaiConfigured) {
-    return new OpenAIVisionProvider();
-  }
-  if (envStatus.geminiConfigured) {
-    return new GeminiVisionProvider();
-  }
-  return null;
+  return envStatus.sarvamConfigured ? new SarvamVisionProvider() : null;
 }
 
 function resolveEmbeddingProvider(): ClassificationProvider | null {
   const envStatus = getEnvironmentStatus();
-  if (envStatus.openaiConfigured) {
-    return new OpenAIClassificationProvider();
-  }
-  if (envStatus.geminiConfigured) {
-    return new GeminiClassificationProvider();
-  }
-  return null;
+  return envStatus.sarvamConfigured ? new SarvamClassificationProvider() : null;
 }
 
 export async function analyzeDiscoveredVideo(
@@ -207,7 +196,7 @@ export async function analyzeDiscoveredVideo(
       }
     }
 
-    // 2. Load or extract transcript (YouTube captions first, then Whisper on extracted audio)
+    // 2. Load or extract transcript (YouTube captions first, then Sarvam STT on extracted audio)
     const { data: existingTranscript } = await admin
       .from("transcripts")
       .select("*")
@@ -247,49 +236,42 @@ export async function analyzeDiscoveredVideo(
     }
 
     const audioAsset = assets.find((a) => a.asset_type === "audio");
-    if (!transcriptText && audioAsset && (envStatus.sarvamConfigured || envStatus.openaiConfigured)) {
-      const transcribers = [
-        ...(envStatus.sarvamConfigured ? [new SarvamTranscriptionProvider()] : []),
-        ...(envStatus.openaiConfigured ? [new OpenAIWhisperTranscriptionProvider()] : []),
-      ];
+    if (!transcriptText && audioAsset && envStatus.sarvamConfigured) {
+      const transcriber = new SarvamTranscriptionProvider();
+      try {
+        const sttResult = await transcriber.transcribeAudio({
+          videoId: video.id,
+          audioStorageBucket: audioAsset.storage_bucket,
+          audioStoragePath: audioAsset.storage_path,
+          languageHint: video.language ?? undefined,
+        });
 
-      for (const transcriber of transcribers) {
-        try {
-          const sttResult = await transcriber.transcribeAudio({
-            videoId: video.id,
-            audioStorageBucket: audioAsset.storage_bucket,
-            audioStoragePath: audioAsset.storage_path,
-            languageHint: video.language ?? undefined,
+        if (sttResult.fullText) {
+          const { error: sttErr } = await admin.from("transcripts").insert({
+            video_id: video.id,
+            provider: sttResult.provider,
+            model_name: sttResult.modelName,
+            language: sttResult.language,
+            full_text: sttResult.fullText,
+            segments: sttResult.segments as unknown as Json,
+            confidence: sttResult.confidence,
           });
-
-          if (sttResult.fullText) {
-            const { error: sttErr } = await admin.from("transcripts").insert({
-              video_id: video.id,
+          if (sttErr) {
+            logger.warn("Failed to persist extracted audio transcript", {
+              videoId: video.id,
               provider: sttResult.provider,
-              model_name: sttResult.modelName,
-              language: sttResult.language,
-              full_text: sttResult.fullText,
-              segments: sttResult.segments as unknown as Json,
-              confidence: sttResult.confidence,
+              error: sttErr.message,
             });
-            if (sttErr) {
-              logger.warn("Failed to persist extracted audio transcript", {
-                videoId: video.id,
-                provider: sttResult.provider,
-                error: sttErr.message,
-              });
-            }
-            transcriptText = sttResult.fullText;
-            transcriptSegments = sttResult.segments;
-            break;
           }
-        } catch (sttError) {
-          logger.warn("Audio transcription provider failed; trying fallback if available", {
-            videoId: video.id,
-            provider: transcriber.name,
-            error: sttError instanceof Error ? sttError.message : "unknown",
-          });
+          transcriptText = sttResult.fullText;
+          transcriptSegments = sttResult.segments;
         }
+      } catch (sttError) {
+        logger.warn("Sarvam audio transcription failed", {
+          videoId: video.id,
+          provider: transcriber.name,
+          error: sttError instanceof Error ? sttError.message : "unknown",
+        });
       }
     }
 
@@ -396,17 +378,17 @@ export async function analyzeDiscoveredVideo(
       video.raw_metadata && typeof video.raw_metadata === "object"
         ? (video.raw_metadata as { channelHandle?: string | null })
         : null;
-    const officialMatch = matchOfficialChannel({
+    const officialMatch = isOfficialChannelForTarget(target.slug, {
       channelId: video.channel_id,
       channelName: video.channel_name,
       channelHandle: rawMetaObj?.channelHandle ?? null,
     });
     const descriptionForClassifier = officialMatch
-      ? `[VERIFIED OFFICIAL TARGET CHANNEL: ${officialMatch.channelCode} (${officialMatch.channelType}, ${officialMatch.language})]\n${video.description}`
+      ? `[VERIFIED OFFICIAL TARGET CHANNEL]\n${video.description}`
       : video.description;
 
-    // 3. Classify and resolve target identity (Sarvam -> OpenAI -> Gemini fallback)
-    const classification = await classifyWithFallback({
+    // 3. Classify and resolve target identity with Sarvam.
+    const classification = await classifyWithSarvam({
       videoId: video.id,
       canonicalUrl: video.canonical_url,
       title: video.title,
@@ -422,13 +404,20 @@ export async function analyzeDiscoveredVideo(
         slug: target.slug,
         primaryName: target.primary_name,
         aliases: target.aliases,
+        officialAccounts:
+          target.slug === INITIAL_TARGET_SLUG
+            ? OFFICIAL_CHANNELS.flatMap((channel) => [
+                ...channel.handles,
+                ...channel.channelIds,
+              ]).slice(0, 50)
+            : [],
         contextKeywords: target.context_keywords,
         exclusionKeywords: target.exclusion_keywords,
         disambiguationNotes: target.disambiguation_notes,
       },
     });
 
-    // Guardrail: verified official Acharya Prashant channels cannot be third-party trolls/attacks
+    // Keep the legacy official-channel guard scoped to its original target.
     const adverseSet = new Set<string>(ADVERSE_CATEGORIES);
     if (officialMatch && adverseSet.has(classification.output.category)) {
       classification.output.isAboutTarget = true;
@@ -437,7 +426,7 @@ export async function analyzeDiscoveredVideo(
         classification.output.categoryConfidence,
         0.92,
       );
-      classification.output.reasoning = `${classification.output.reasoning} [Verified official channel (${officialMatch.channelCode}) override: not adverse third-party content.]`;
+      classification.output.reasoning = `${classification.output.reasoning} [Verified official target channel override: not adverse third-party content.]`;
     }
 
     // Guardrail: MEME/TROLL require adversarial intent. A model that returns a
@@ -476,7 +465,6 @@ export async function analyzeDiscoveredVideo(
     try {
       const embeddingProvider = resolveEmbeddingProvider();
       const embeddingText = [
-        video.title,
         classification.output.summary,
         visualSummary,
         ocrEntries.map((o) => o.text).join(" "),
@@ -486,8 +474,10 @@ export async function analyzeDiscoveredVideo(
         .join("\n\n");
 
       if (embeddingText && embeddingProvider) {
-        const embedding = await embeddingProvider.generateEmbedding(embeddingText);
-        if (embedding.vector.length === 1536) {
+        const embedding = await embeddingProvider.generateEmbedding(
+          `title: ${video.title} | text: ${embeddingText}`,
+        );
+        if (embedding.vector.length === 768) {
           embeddingLiteral = `[${embedding.vector.join(",")}]`;
         }
       }
@@ -519,7 +509,7 @@ export async function analyzeDiscoveredVideo(
         model_name: classification.modelName,
         prompt_version: classification.promptVersion,
         raw_output: classification.rawOutput as Json,
-        embedding: embeddingLiteral,
+        embedding_sarvam: embeddingLiteral,
       })
       .select("id")
       .single();
@@ -699,6 +689,13 @@ export async function analyzePendingVideosForTarget(options: {
   failed: Array<{ videoId: string; error: string }>;
 }> {
   const admin = createAdminSupabaseClient();
+  const { data: target, error: targetError } = await admin
+    .from("targets")
+    .select("slug")
+    .eq("id", options.targetId)
+    .maybeSingle();
+  if (targetError) throw new Error(targetError.message);
+  const targetSlug = target?.slug ?? "";
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
   const maxRetries = Math.min(Math.max(options.maxRetries ?? 3, 1), 10);
 
@@ -807,7 +804,7 @@ export async function analyzePendingVideosForTarget(options: {
       row.raw_metadata && typeof row.raw_metadata === "object"
         ? (row.raw_metadata as { channelHandle?: string | null })
         : null;
-    const isOfficial = matchOfficialChannel({
+    const isOfficial = isOfficialChannelForTarget(targetSlug, {
       channelId: row.channel_id,
       channelName: row.channel_name,
       channelHandle: rawMeta?.channelHandle ?? null,

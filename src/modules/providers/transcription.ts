@@ -5,6 +5,7 @@ export interface TranscriptionRequest {
   audioStorageBucket: string;
   audioStoragePath: string;
   languageHint?: string;
+  keyterms?: string[];
 }
 
 export interface TranscriptSegment {

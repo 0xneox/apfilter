@@ -3,12 +3,13 @@ import path from "node:path";
 import { getEnvironmentStatus, getServerEnv } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
-import type { Json } from "@/lib/supabase/types";
+import type { Database, Json } from "@/lib/supabase/types";
 import {
   mapToExportRows,
   queryFilteredDiscoveries,
 } from "@/modules/discovery/queries";
 import {
+  ensureClientTarget,
   runDiscoveryScan,
   type ScanExecutionSummary,
 } from "@/modules/discovery/service";
@@ -20,6 +21,7 @@ import {
 import { recordGoogleSyncResult } from "@/modules/export/google-sync-status";
 import { buildOrmTrackerXlsxBuffer } from "@/modules/export/orm-tracker";
 import { analyzePendingVideosForTarget } from "@/modules/pipeline/analyze-video";
+import { SourcePlatformSchema } from "@/modules/providers/types";
 import {
   refreshVideoStats,
   type RefreshStatsSummary,
@@ -28,6 +30,7 @@ import {
 const logger = createLogger("monitoring-runner");
 
 let activeCyclePromise: Promise<MonitoringCycleReport> | null = null;
+let activeScheduledCyclesPromise: Promise<MonitoringCyclesReport> | null = null;
 
 // Cross-process guard: while a cycle runs we stamp a lease onto the target's
 // metadata so concurrent cron/worker invocations in separate processes can see
@@ -43,7 +46,7 @@ export function isMonitoringCycleRunning(): boolean {
 
 export class MonitoringCycleInProgressError extends Error {
   constructor() {
-    super("A monitoring cycle is already running in this process.");
+    super("A monitoring cycle is already in progress.");
     this.name = "MonitoringCycleInProgressError";
   }
 }
@@ -75,6 +78,161 @@ export interface MonitoringCycleReport {
   statsRefresh: RefreshStatsSummary | null;
 }
 
+export interface MonitoringCyclesReport {
+  startedAt: string;
+  completedAt: string;
+  cycles: MonitoringCycleReport[];
+  skippedTargets: Array<{ targetId: string; targetSlug: string }>;
+  failures: Array<{ targetId: string; targetSlug: string; error: string }>;
+}
+
+type ScheduledSearchRow = Pick<
+  Database["public"]["Tables"]["search"]["Row"],
+  "id" | "status" | "schedule" | "interval_hours" | "platforms"
+>;
+type ScanRunScheduleRow = Pick<
+  Database["public"]["Tables"]["scan_runs"]["Row"],
+  "search_id" | "created_at"
+>;
+
+export function selectDueScheduledSearches(
+  searches: ScheduledSearchRow[],
+  runs: ScanRunScheduleRow[],
+  now: Date = new Date(),
+): ScheduledSearchRow[] {
+  const latestRunAt = new Map<string, number>();
+  for (const run of runs) {
+    if (!run.search_id) continue;
+    const timestamp = Date.parse(run.created_at);
+    if (!Number.isFinite(timestamp)) continue;
+    latestRunAt.set(
+      run.search_id,
+      Math.max(latestRunAt.get(run.search_id) ?? Number.NEGATIVE_INFINITY, timestamp),
+    );
+  }
+
+  return searches.filter((search) => {
+    if (search.status !== "active" || search.schedule === "manual") return false;
+    const intervalHours =
+      search.interval_hours ?? (search.schedule === "weekly" ? 24 * 7 : 24);
+    const lastRun = latestRunAt.get(search.id);
+    return lastRun === undefined || now.getTime() - lastRun >= intervalHours * 60 * 60 * 1000;
+  });
+}
+
+export async function runScheduledMonitoringCycles(options?: {
+  maxResultsPerQuery?: number;
+  maxQueriesPerRun?: number;
+  analyzeLimit?: number;
+  exportOutputDir?: string;
+}): Promise<MonitoringCyclesReport> {
+  if (activeScheduledCyclesPromise) return activeScheduledCyclesPromise;
+  const runPromise = executeScheduledMonitoringCycles(options);
+  activeScheduledCyclesPromise = runPromise;
+  try {
+    return await runPromise;
+  } finally {
+    if (activeScheduledCyclesPromise === runPromise) {
+      activeScheduledCyclesPromise = null;
+    }
+  }
+}
+
+async function executeScheduledMonitoringCycles(options?: {
+  maxResultsPerQuery?: number;
+  maxQueriesPerRun?: number;
+  analyzeLimit?: number;
+  exportOutputDir?: string;
+}): Promise<MonitoringCyclesReport> {
+  const startedAt = new Date().toISOString();
+  const admin = createAdminSupabaseClient();
+  const { data: clients, error: clientsError } = await admin
+    .from("clients")
+    .select("id")
+    .eq("status", "active");
+  if (clientsError) throw new Error(clientsError.message);
+
+  const activeClientIds = (clients ?? []).map((client) => client.id);
+  if (activeClientIds.length > 0) {
+    const [{ data: existingTargets, error: existingTargetsError }, { data: activeSearches, error: searchesError }] =
+      await Promise.all([
+        admin.from("targets").select("client_id").in("client_id", activeClientIds),
+        admin
+          .from("search")
+          .select("client_id, schedule")
+          .in("client_id", activeClientIds)
+          .eq("status", "active"),
+      ]);
+    if (existingTargetsError) throw new Error(existingTargetsError.message);
+    if (searchesError) throw new Error(searchesError.message);
+
+    const clientsWithTargets = new Set(
+      (existingTargets ?? []).flatMap((target) => target.client_id ? [target.client_id] : []),
+    );
+    const scheduledClientIds = new Set(
+      (activeSearches ?? [])
+        .filter((search) => search.schedule !== "manual")
+        .map((search) => search.client_id),
+    );
+    for (const clientId of scheduledClientIds) {
+      if (!clientsWithTargets.has(clientId)) {
+        await ensureClientTarget(admin, clientId);
+      }
+    }
+  }
+
+  const { data: targets, error: targetsError } = await admin
+    .from("targets")
+    .select("id, slug, client_id")
+    .eq("is_active", true)
+    .order("created_at", { ascending: true });
+  if (targetsError) throw new Error(targetsError.message);
+
+  const activeClientIdSet = new Set(activeClientIds);
+  const seenClientIds = new Set<string>();
+  const eligibleTargets = (targets ?? []).filter((target) => {
+    if (target.client_id === null) return true;
+    if (!activeClientIdSet.has(target.client_id) || seenClientIds.has(target.client_id)) {
+      return false;
+    }
+    seenClientIds.add(target.client_id);
+    return true;
+  });
+  const cycles: MonitoringCycleReport[] = [];
+  const skippedTargets: MonitoringCyclesReport["skippedTargets"] = [];
+  const failures: MonitoringCyclesReport["failures"] = [];
+
+  for (const target of eligibleTargets) {
+    try {
+      cycles.push(await runMonitoringCycle({ ...options, targetId: target.id }));
+    } catch (error) {
+      if (error instanceof MonitoringCycleInProgressError) {
+        skippedTargets.push({ targetId: target.id, targetSlug: target.slug });
+        logger.info("Skipped scheduled monitoring cycle because a cycle is already active", {
+          targetId: target.id,
+          target: target.slug,
+        });
+        continue;
+      }
+      const message = error instanceof Error ? error.message : "Monitoring cycle failed.";
+      failures.push({ targetId: target.id, targetSlug: target.slug, error: message });
+      logger.error("Scheduled monitoring cycle failed for target", {
+        targetId: target.id,
+        target: target.slug,
+        error: message,
+      });
+    }
+  }
+
+  return {
+    startedAt,
+    completedAt: new Date().toISOString(),
+    cycles,
+    skippedTargets,
+    failures,
+  };
+}
+
 function readLeaseStartedAt(metadata: Json): number | null {
   if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
     return null;
@@ -100,8 +258,7 @@ async function acquireCycleLease(targetId: string): Promise<boolean> {
     .single();
 
   if (error || !target) {
-    // Best-effort: if the guard row cannot be read, do not block the cycle.
-    return true;
+    throw new Error(error?.message ?? `Target ${targetId} not found while acquiring its cycle lease.`);
   }
 
   const metadata = target.metadata;
@@ -127,17 +284,23 @@ async function acquireCycleLease(targetId: string): Promise<boolean> {
     .update({ metadata: nextMetadata as Json })
     .eq("id", targetId);
 
-  return !updateError;
+  if (updateError) {
+    throw new Error(`Failed to write monitoring cycle lease: ${updateError.message}`);
+  }
+  return true;
 }
 
 async function releaseCycleLease(targetId: string): Promise<void> {
   const admin = createAdminSupabaseClient();
-  const { data: target } = await admin
+  const { data: target, error: readError } = await admin
     .from("targets")
     .select("metadata")
     .eq("id", targetId)
     .single();
 
+  if (readError || !target) {
+    throw new Error(readError?.message ?? `Target ${targetId} not found while releasing its cycle lease.`);
+  }
   const metadata = target?.metadata;
   if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
     return;
@@ -149,10 +312,11 @@ async function releaseCycleLease(targetId: string): Promise<void> {
   }
   delete nextMetadata[CYCLE_LEASE_METADATA_KEY];
 
-  await admin
+  const { error: updateError } = await admin
     .from("targets")
     .update({ metadata: nextMetadata as Json })
     .eq("id", targetId);
+  if (updateError) throw new Error(updateError.message);
 }
 
 export async function runMonitoringCycle(options?: {
@@ -177,7 +341,12 @@ export async function runMonitoringCycle(options?: {
     const leaseTargetId = activeLeaseTargetId;
     activeLeaseTargetId = null;
     if (leaseTargetId) {
-      await releaseCycleLease(leaseTargetId).catch(() => undefined);
+      await releaseCycleLease(leaseTargetId).catch((error) => {
+        logger.warn("Failed to release monitoring cycle lease", {
+          targetId: leaseTargetId,
+          error: error instanceof Error ? error.message : "unknown",
+        });
+      });
     }
   }
 }
@@ -214,48 +383,109 @@ async function executeMonitoringCycle(options?: {
 
   const leaseAcquired = await acquireCycleLease(target.id);
   if (!leaseAcquired) {
-    logger.warn(
-      "Skipped monitoring cycle: another process holds an active DB lease",
-      { targetId: target.id, target: target.slug },
-    );
+    logger.info("Skipped monitoring cycle because another process holds an active DB lease", {
+      targetId: target.id,
+      target: target.slug,
+    });
     throw new MonitoringCycleInProgressError();
   }
   activeLeaseTargetId = target.id;
 
   const scans: ScanExecutionSummary[] = [];
-
-  if (envStatus.youtubeConfigured) {
-    const ytScan = await runDiscoveryScan({
-      targetId: target.id,
-      platform: "youtube",
-      maxResultsPerQuery: options?.maxResultsPerQuery ?? 10,
-      maxQueriesPerRun:
-        options?.maxQueriesPerRun ?? env.YOUTUBE_MAX_QUERIES_PER_CYCLE,
-      order: "date",
-      triggeredBy: null,
-      triggerType: "scheduled",
-      incremental: true,
-    });
-    scans.push(ytScan);
-  } else {
-    logger.info("Skipping YouTube scheduled scan: YOUTUBE_DATA_API_KEY not set");
+  let configuredSearches: Database["public"]["Tables"]["search"]["Row"][] = [];
+  if (target.client_id) {
+    const { data, error } = await admin
+      .from("search")
+      .select("*")
+      .eq("client_id", target.client_id);
+    if (error) throw new Error(error.message);
+    configuredSearches = data ?? [];
   }
+  const activeSearches = configuredSearches.filter((search) => search.status === "active");
 
-  if (envStatus.metaConfigured && process.env.META_IG_USER_ID?.trim()) {
-    const igScan = await runDiscoveryScan({
-      targetId: target.id,
-      platform: "instagram",
-      maxResultsPerQuery: options?.maxResultsPerQuery ?? 10,
-      maxQueriesPerRun: options?.maxQueriesPerRun,
-      triggeredBy: null,
-      triggerType: "scheduled",
-      incremental: true,
-    });
-    scans.push(igScan);
+  if (configuredSearches.length > 0) {
+    const scheduledCandidates = activeSearches.filter((search) => search.schedule !== "manual");
+    if (scheduledCandidates.length > 0) {
+      const { data: scanRuns, error: scanRunsError } = await admin
+        .from("scan_runs")
+        .select("search_id, created_at")
+        .in("search_id", scheduledCandidates.map((search) => search.id))
+        .order("created_at", { ascending: false });
+      if (scanRunsError) throw new Error(scanRunsError.message);
+
+      const dueSearches = selectDueScheduledSearches(scheduledCandidates, scanRuns ?? []);
+      for (const search of dueSearches) {
+        for (const platformName of search.platforms) {
+          const parsedPlatform = SourcePlatformSchema.safeParse(platformName);
+          if (!parsedPlatform.success) {
+            throw new Error(`Search ${search.id} has unsupported platform "${platformName}".`);
+          }
+          const platform = parsedPlatform.data;
+          if (platform === "youtube" && !envStatus.youtubeConfigured) {
+            logger.info("Skipping scheduled search: YouTube API is not configured", {
+              searchId: search.id,
+            });
+            continue;
+          }
+          if (
+            (platform === "instagram" || platform === "facebook") &&
+            !envStatus.metaConfigured
+          ) {
+            logger.info("Skipping scheduled search: Meta API is not configured", {
+              searchId: search.id,
+              platform,
+            });
+            continue;
+          }
+
+          scans.push(await runDiscoveryScan({
+            targetId: target.id,
+            searchId: search.id,
+            platform,
+            maxResultsPerQuery: options?.maxResultsPerQuery ?? 10,
+            maxQueriesPerRun:
+              options?.maxQueriesPerRun ??
+              (platform === "youtube" ? env.YOUTUBE_MAX_QUERIES_PER_CYCLE : 1),
+            order: "date",
+            triggeredBy: null,
+            triggerType: "scheduled",
+            incremental: true,
+          }));
+        }
+      }
+    }
   } else {
-    logger.info(
-      "Skipping Instagram automated hashtag scan: META_ACCESS_TOKEN or META_IG_USER_ID not set",
-    );
+    if (envStatus.youtubeConfigured) {
+      scans.push(await runDiscoveryScan({
+        targetId: target.id,
+        platform: "youtube",
+        maxResultsPerQuery: options?.maxResultsPerQuery ?? 10,
+        maxQueriesPerRun:
+          options?.maxQueriesPerRun ?? env.YOUTUBE_MAX_QUERIES_PER_CYCLE,
+        order: "date",
+        triggeredBy: null,
+        triggerType: "scheduled",
+        incremental: true,
+      }));
+    } else {
+      logger.info("Skipping YouTube scheduled scan: YOUTUBE_DATA_API_KEY not set");
+    }
+
+    if (envStatus.metaConfigured && process.env.META_IG_USER_ID?.trim()) {
+      scans.push(await runDiscoveryScan({
+        targetId: target.id,
+        platform: "instagram",
+        maxResultsPerQuery: options?.maxResultsPerQuery ?? 10,
+        maxQueriesPerRun: options?.maxQueriesPerRun,
+        triggeredBy: null,
+        triggerType: "scheduled",
+        incremental: true,
+      }));
+    } else {
+      logger.info(
+        "Skipping Instagram automated hashtag scan: META_ACCESS_TOKEN or META_IG_USER_ID not set",
+      );
+    }
   }
 
   let analysisSummary: MonitoringCycleReport["analysis"] = {
@@ -274,7 +504,10 @@ async function executeMonitoringCycle(options?: {
     summary: string;
   }> = [];
 
-  if (envStatus.sarvamConfigured || envStatus.openaiConfigured || envStatus.geminiConfigured) {
+  if (configuredSearches.length > 0) {
+    analysisSummary.skippedReason =
+      "Search-scoped scans are analyzed by the discovery queue.";
+  } else if (envStatus.sarvamConfigured) {
     const res = await analyzePendingVideosForTarget({
       targetId: target.id,
       limit: options?.analyzeLimit ?? 30,
@@ -299,7 +532,33 @@ async function executeMonitoringCycle(options?: {
     }
   } else {
     analysisSummary.skippedReason =
-      "Neither SARVAM_API_KEY, OPENAI_API_KEY, nor GEMINI_API_KEY is configured.";
+      "SARVAM_API_KEY is not configured.";
+  }
+
+  if (configuredSearches.length > 0 && scans.length === 0) {
+    const completedAt = new Date().toISOString();
+    logger.info("No scheduled discovery work was run for target", {
+      targetId: target.id,
+      target: target.slug,
+    });
+    return {
+      targetId: target.id,
+      targetName: target.primary_name,
+      startedAt,
+      completedAt,
+      scans,
+      analysis: analysisSummary,
+      exportSnapshot: {
+        adverseCount: 0,
+        csvStoragePath: null,
+        xlsxStoragePath: null,
+        localCsvPath: null,
+        localXlsxPath: null,
+      },
+      googleSync: null,
+      alertSent: false,
+      statsRefresh: null,
+    };
   }
 
   // Best-effort: re-pull current view/like statistics for the target's videos
@@ -339,7 +598,7 @@ async function executeMonitoringCycle(options?: {
     ]);
   const exportRows = mapToExportRows(targetAdverseItems);
   const csvContent = buildCsvString(exportRows);
-  const xlsxBuffer = await buildOrmTrackerXlsxBuffer(allTargetItems);
+  const xlsxBuffer = await buildOrmTrackerXlsxBuffer(allTargetItems, [], target.slug);
 
   const stamp = new Date().toISOString().replaceAll(":", "-").slice(0, 19);
   const csvStoragePath = `reports/${target.slug}/flagged-${stamp}.csv`;

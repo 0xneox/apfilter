@@ -39,7 +39,7 @@ src/
     search/                 # Boolean queries, templates, and variant suggestions
   lib/                     # Environment validation, logging, API guards, and Supabase clients
 supabase/
-  migrations/              # Forward-only schema changes through 0024_report_live_status.sql
+  migrations/              # Forward-only schema changes through 0025_sarvam_embeddings.sql
   tests/                   # RLS isolation and client-quota SQL checks
 scripts/
   worker.ts                # Monitoring cycle and queue worker
@@ -54,7 +54,9 @@ Use Node.js 22 or later. Copy `.env.example` to `.env.local` and configure the r
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY` (server-side only)
 
-Add provider keys for the connectors and enrichment features you intend to use: `YOUTUBE_DATA_API_KEY`, Meta Graph credentials, `OPENAI_API_KEY`, `SARVAM_API_KEY`, or `GEMINI_API_KEY`. `CRON_SECRET` is needed for scheduled cron requests. Email and SMS OTP require `RESEND_API_KEY` / `REPORT_FROM_EMAIL` and Twilio credentials, respectively.
+Add provider keys for the connectors and enrichment features you intend to use: `YOUTUBE_DATA_API_KEY`, `SARVAM_API_KEY`, and Meta Graph credentials when scanning Instagram/Facebook. All AI requests go through the Sarvam API and use `SARVAM_API_KEY` (Sarvam-105B classification, Sarvam-hosted GLM vision, Sarvam-served embeddings, and Saaras transcription); no OpenAI or Gemini API key is required. `CRON_SECRET` is needed for scheduled cron requests. Email and SMS OTP require `RESEND_API_KEY` / `REPORT_FROM_EMAIL` and Twilio credentials, respectively.
+
+YouTube exports include the upload date, view and comment counts, and the channel country when YouTube provides it. XLSX reports attach captured evidence images in an **Evidence Screenshots** sheet; CSV reports link to the evidence pack ZIP, which contains captured screenshots when available.
 
 Keep credentials in local environment files or a secrets manager; never commit them. `.env` and `.env.local` are ignored by Git. The app runs locally but uses the Supabase project configured in the environment, so confirm that it is local or isolated staging before testing any write operation.
 
@@ -79,7 +81,7 @@ npm run build
 
 ## Database migrations and checks
 
-Apply every numbered migration in `supabase/migrations/` in order. The repository currently includes migrations through `0024_report_live_status.sql`. Check the target database’s migration history first; do not run the SQL test scripts against production.
+Apply every numbered migration in `supabase/migrations/` in order. The repository currently includes migrations through `0025_sarvam_embeddings.sql`. Check the target database’s migration history first; do not run the SQL test scripts against production.
 
 Run these checks only against a disposable or staging database:
 

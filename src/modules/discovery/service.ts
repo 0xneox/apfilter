@@ -17,7 +17,7 @@ import { enqueueJob, type EnqueueJobInput } from "@/modules/queue/service";
 import type { DiscoveredVideoCandidate } from "@/modules/providers/discovery";
 import { SourcePlatformSchema, type SourcePlatform } from "@/modules/providers/types";
 import { buildSearchQueryTexts } from "@/modules/search/service";
-import { isOfficialChannel } from "@/modules/targets/official-channels";
+import { isOfficialChannelForTarget } from "@/modules/targets/official-channels";
 
 const logger = createLogger("discovery-service");
 
@@ -279,34 +279,45 @@ export async function runDiscoveryScan(options: {
   const admin = createAdminSupabaseClient();
 
   // Resolve the owning client so the run and its items are tenant-scoped.
-  const { data: target } = await admin
+  const { data: target, error: targetError } = await admin
     .from("targets")
-    .select("client_id")
+    .select("client_id, slug")
     .eq("id", options.targetId)
     .maybeSingle();
+  if (targetError) throw new Error(targetError.message);
   const clientId = target?.client_id ?? null;
 
   // Attribute the run to an explicit search, else the client's active search.
   let searchId = options.searchId ?? null;
   let searchConfig: SearchConfigRow | null = null;
   if (searchId) {
-    const { data } = await admin
+    if (!clientId) {
+      throw new Error("A search can only be scanned through a client-owned target.");
+    }
+    const { data, error: searchError } = await admin
       .from("search")
       .select("id, client_id, keywords, approved_variants")
       .eq("id", searchId)
+      .eq("client_id", clientId)
       .maybeSingle();
-    searchConfig = data ?? null;
+    if (searchError || !data) {
+      throw new Error(searchError?.message ?? "Search does not belong to this client.");
+    }
+    searchConfig = data;
   } else if (clientId) {
-    const { data: search } = await admin
+    const { data: searches, error: searchError } = await admin
       .from("search")
       .select("id, client_id, keywords, approved_variants")
       .eq("client_id", clientId)
       .eq("status", "active")
       .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    searchId = search?.id ?? null;
-    searchConfig = search ?? null;
+      .limit(2);
+    if (searchError) throw new Error(searchError.message);
+    if ((searches ?? []).length > 1) {
+      throw new Error("Specify a searchId when the client has multiple active searches.");
+    }
+    searchId = searches?.[0]?.id ?? null;
+    searchConfig = searches?.[0] ?? null;
   }
 
   // Honour the per-platform connector config (SN-2 pause, SN-7 rate/quota).
@@ -482,7 +493,7 @@ export async function runDiscoveryScan(options: {
             ? (candidate.rawMetadata as { channelHandle?: string | null })
             : null;
         if (
-          isOfficialChannel({
+          isOfficialChannelForTarget(target?.slug ?? "", {
             channelId: candidate.channelId,
             channelName: candidate.channelName,
             channelHandle: rawMeta?.channelHandle ?? null,

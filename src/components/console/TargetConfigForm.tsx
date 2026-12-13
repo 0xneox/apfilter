@@ -314,7 +314,7 @@ export function TargetConfigForm({
             type="text"
             value={aliasesText}
             onChange={(event) => setAliasesText(event.target.value)}
-            placeholder="Ajay Prashant, A. Prashant"
+            placeholder="Alternate names, spellings, or handles"
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-sky-500 focus:outline-none"
           />
         </div>
@@ -417,7 +417,7 @@ export function TargetConfigForm({
               type="text"
               value={newQueryText}
               onChange={(event) => setNewQueryText(event.target.value)}
-              placeholder='e.g. "Ajay Prashant" podcast'
+              placeholder='e.g. "brand or person name" podcast'
               className="w-64 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
             />
             <button

@@ -3,8 +3,7 @@ import { getEnvironmentStatus } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { Database } from "@/lib/supabase/types";
-import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
-import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
+import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import {
   queryFilteredDiscoveries,
   type DiscoveryFilterOptions,
@@ -55,17 +54,13 @@ export function mergeHybridCandidateIds(options: {
 
 async function generateQueryEmbedding(text: string): Promise<string | null> {
   const envStatus = getEnvironmentStatus();
-  const provider = envStatus.geminiConfigured
-    ? new GeminiClassificationProvider()
-    : envStatus.openaiConfigured
-      ? new OpenAIClassificationProvider()
-      : null;
-
-  if (!provider) return null;
+  if (!envStatus.sarvamConfigured) return null;
 
   try {
-    const result = await provider.generateEmbedding(text);
-    if (result.vector.length === 1536) {
+    const result = await new SarvamClassificationProvider().generateEmbedding(
+      `task: search result | query: ${text}`,
+    );
+    if (result.vector.length === 768) {
       return `[${result.vector.join(",")}]`;
     }
     return null;
@@ -103,7 +98,7 @@ export async function searchDiscoveries(
     const vectorLiteral = await generateQueryEmbedding(query);
     if (vectorLiteral) {
       const { data: semData, error: semError } = await supabase.rpc(
-        "search_analyses_semantic",
+        "search_analyses_semantic_sarvam",
         {
           query_embedding: vectorLiteral,
           match_target_id: options.targetId ?? null,

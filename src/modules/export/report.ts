@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createLogger } from "@/lib/logger";
 import type { Database, Json } from "@/lib/supabase/types";
 import { ContentCategorySchema } from "@/modules/providers/types";
 import {
@@ -7,12 +8,15 @@ import {
   buildCsvString,
   buildXlsxBuffer,
   formatAiDetectionLabel,
+  type ExportScreenshotAttachment,
   type ExportIntelligenceRow,
   validExportColumns,
 } from "./formatter";
 import { ExportFiltersSchema } from "./schema";
 
 export const REPORT_BUCKET = "video-artifacts";
+
+const logger = createLogger("period-report");
 
 type MatchRow = Database["public"]["Tables"]["match"]["Row"];
 type VideoRow = Database["public"]["Tables"]["discovered_videos"]["Row"];
@@ -37,6 +41,19 @@ export interface ReportGenerationResult {
   sha256: string;
   byteSize: number;
   format: "csv" | "xlsx";
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function sha256(data: Buffer): string {
@@ -240,6 +257,63 @@ export function matchConfidenceInRange(
     && (filters.maxConfidence === undefined || confidence <= filters.maxConfidence);
 }
 
+/**
+ * Download evidence-pack screenshots for report rows and embed them in the
+ * XLSX "Evidence Screenshots" sheet. Missing or unreadable files downgrade the
+ * row's screenshot status instead of failing report generation.
+ */
+export async function loadEvidenceScreenshotAttachments(options: {
+  supabase: SupabaseClient<Database>;
+  rows: ExportIntelligenceRow[];
+  screenshotFileByVideoId: Map<string, EvidenceFileRow>;
+  videoById: Map<string, VideoRow>;
+}): Promise<ExportScreenshotAttachment[]> {
+  const { supabase, rows, screenshotFileByVideoId, videoById } = options;
+  const screenshots: ExportScreenshotAttachment[] = [];
+
+  for (const row of rows) {
+    const file = screenshotFileByVideoId.get(row.videoId);
+    if (!file) continue;
+
+    const mimeType = file.mime_type?.toLowerCase() ?? "";
+    const extension = mimeType.includes("png")
+      ? ("png" as const)
+      : mimeType.includes("jpeg") || mimeType.includes("jpg")
+        ? ("jpeg" as const)
+        : null;
+    if (!extension) {
+      row.screenshotStatus = "Screenshot format unsupported";
+      continue;
+    }
+
+    const { data: blob, error } = await supabase.storage
+      .from(file.storage_bucket)
+      .download(file.storage_path);
+    if (error || !blob) {
+      logger.warn("Could not download evidence screenshot for report", {
+        videoId: row.videoId,
+        fileName: file.file_name,
+        error: error?.message ?? "file not found",
+      });
+      row.screenshotStatus = "Screenshot download failed";
+      continue;
+    }
+
+    const video = videoById.get(row.videoId);
+    if (!video) continue;
+    screenshots.push({
+      videoId: row.videoId,
+      title: video.title,
+      publishedAt: video.published_at ?? "",
+      buffer: Buffer.from(await blob.arrayBuffer()),
+      extension,
+    });
+    row.screenshotStatus = "Attached to Evidence Screenshots sheet";
+  }
+
+  return screenshots;
+}
+
 export async function generatePeriodReport(
   supabase: SupabaseClient<Database>,
   reportId: string,
@@ -359,6 +433,16 @@ export async function generatePeriodReport(
       current.push(file);
       filesByPack.set(file.pack_id, current);
     }
+    const screenshotFileByVideoId = new Map<string, EvidenceFileRow>();
+    for (const match of confidenceFilteredMatches) {
+      const video = videoById.get(match.content_item_id);
+      const pack = latestPackByMatch.get(match.id);
+      if (!video || !pack || screenshotFileByVideoId.has(video.id)) continue;
+      const screenshot = (filesByPack.get(pack.id) ?? []).find(
+        (file) => file.kind === "screenshot",
+      );
+      if (screenshot) screenshotFileByVideoId.set(video.id, screenshot);
+    }
     const actorIds = [...new Set(decisions.flatMap((decision) => decision.actor_id ? [decision.actor_id] : []))];
     const userRows = actorIds.length > 0
       ? await fetchInChunks(actorIds, async (chunk) => {
@@ -378,6 +462,9 @@ export async function generatePeriodReport(
       const actor = decision?.actor_id ? userById.get(decision.actor_id) : null;
       const evidencePack = latestPackByMatch.get(match.id);
       const packFiles = evidencePack ? filesByPack.get(evidencePack.id) ?? [] : [];
+      const metadata = recordValue(video.raw_metadata);
+      const statistics = recordValue(metadata?.statistics);
+      const screenshotFile = screenshotFileByVideoId.get(video.id);
       return [{
         videoId: video.id,
         platform: video.platform,
@@ -389,6 +476,16 @@ export async function generatePeriodReport(
         ingestionStatus: video.ingestion_status,
         liveStatus: video.live_status,
         publishedAt: video.published_at ?? "",
+        views: video.platform === "youtube"
+          ? numberValue(statistics?.viewCount)
+          : null,
+        comments: video.platform === "youtube"
+          ? numberValue(statistics?.commentCount)
+          : null,
+        channelCountry:
+          video.platform === "youtube" && typeof metadata?.channelCountry === "string"
+            ? metadata.channelCountry
+            : "",
         discoveredAt: video.discovered_at,
         matchConfidence: Number(match.confidence),
         isAboutTarget: analysis?.is_about_target ?? null,
@@ -406,6 +503,9 @@ export async function generatePeriodReport(
         evidencePackLink: evidencePack
           ? `/api/matches/${encodeURIComponent(match.id)}/evidence/${encodeURIComponent(evidencePack.id)}/download`
           : "",
+        screenshotStatus: screenshotFile
+          ? "Included in evidence pack"
+          : "No screenshot captured",
         evidenceHashes: packFiles.map((file) => `${file.file_name}: ${file.sha256}`).join("\n"),
         aiDetection: formatAiDetectionLabel(analysis ?? null),
       }];
@@ -415,9 +515,18 @@ export async function generatePeriodReport(
       throw new Error("Export preset contains unsupported columns.");
     }
 
+    const screenshots = format === "xlsx"
+      ? await loadEvidenceScreenshotAttachments({
+          supabase,
+          rows: filteredRows,
+          screenshotFileByVideoId,
+          videoById,
+        })
+      : [];
+
     const buffer = format === "csv"
       ? Buffer.from(buildCsvString(filteredRows, columns), "utf8")
-      : await buildXlsxBuffer(filteredRows, columns);
+      : await buildXlsxBuffer(filteredRows, columns, screenshots);
     const digest = sha256(buffer);
     const extension = format;
     const storagePath = `reports/${report.client_id}/${report.id}/report-${report.period_start.slice(0, 10)}.${extension}`;

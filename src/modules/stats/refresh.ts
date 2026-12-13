@@ -15,6 +15,7 @@ const DEFAULT_STALE_AFTER_MINUTES = 360; // re-pull stats at most every 6 hours
 export interface VideoStatistics {
   viewCount: string | null;
   likeCount: string | null;
+  commentCount: string | null;
 }
 
 interface YouTubeStatisticsItem {
@@ -22,6 +23,7 @@ interface YouTubeStatisticsItem {
   statistics?: {
     viewCount?: string | null;
     likeCount?: string | null;
+    commentCount?: string | null;
   };
 }
 
@@ -43,6 +45,7 @@ export function buildVideoStatisticsMap(
     map.set(item.id, {
       viewCount: item.statistics?.viewCount ?? null,
       likeCount: item.statistics?.likeCount ?? null,
+      commentCount: item.statistics?.commentCount ?? null,
     });
   }
   return map;
@@ -74,6 +77,7 @@ export function mergeStatisticsIntoMetadata(
         ...existingStatistics,
         ...(stats.viewCount !== null ? { viewCount: stats.viewCount } : {}),
         ...(stats.likeCount !== null ? { likeCount: stats.likeCount } : {}),
+        ...(stats.commentCount !== null ? { commentCount: stats.commentCount } : {}),
       }
     : existingStatistics;
 
@@ -134,10 +138,10 @@ export interface RefreshStatsSummary {
 }
 
 /**
- * Re-pull current view/like statistics for stored YouTube videos and write them
+ * Re-pull current view/like/comment statistics for stored YouTube videos and write them
  * back into `raw_metadata.statistics`, stamping `stats_refreshed_at`.
  *
- * Only video-level statistics are collected (no comments, no channel-level
+ * Only video-level statistics are collected (no comment content or channel-level
  * data), matching the notice-letter requirement of current view numbers.
  */
 export async function refreshVideoStats(

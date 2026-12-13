@@ -95,15 +95,27 @@ describe("tracker import: planTrackerImport", () => {
 describe("stats refresh: mapping helpers", () => {
   it("maps a videos.list statistics payload keyed by video id", () => {
     const map = buildVideoStatisticsMap([
-      { id: "vid1", statistics: { viewCount: "1000", likeCount: "50" } },
+      { id: "vid1", statistics: { viewCount: "1000", likeCount: "50", commentCount: "4" } },
       { id: "vid2", statistics: {} },
       { id: "vid3" },
       { statistics: { viewCount: "9" } },
     ]);
 
-    expect(map.get("vid1")).toEqual({ viewCount: "1000", likeCount: "50" });
-    expect(map.get("vid2")).toEqual({ viewCount: null, likeCount: null });
-    expect(map.get("vid3")).toEqual({ viewCount: null, likeCount: null });
+    expect(map.get("vid1")).toEqual({
+      viewCount: "1000",
+      likeCount: "50",
+      commentCount: "4",
+    });
+    expect(map.get("vid2")).toEqual({
+      viewCount: null,
+      likeCount: null,
+      commentCount: null,
+    });
+    expect(map.get("vid3")).toEqual({
+      viewCount: null,
+      likeCount: null,
+      commentCount: null,
+    });
     // An item without an id is skipped entirely.
     expect(map.size).toBe(3);
   });
@@ -111,24 +123,32 @@ describe("stats refresh: mapping helpers", () => {
   it("merges fresh statistics into metadata without dropping unrelated keys", () => {
     const merged = mergeStatisticsIntoMetadata(
       { trackerImport: { source: "tracker_import" }, statistics: { viewCount: "10" } },
-      { viewCount: "25", likeCount: "5" },
+      { viewCount: "25", likeCount: "5", commentCount: "8" },
       "2026-12-06T00:00:00.000Z",
     ) as Record<string, unknown>;
 
     expect(merged.trackerImport).toEqual({ source: "tracker_import" });
-    expect(merged.statistics).toEqual({ viewCount: "25", likeCount: "5" });
+    expect(merged.statistics).toEqual({
+      viewCount: "25",
+      likeCount: "5",
+      commentCount: "8",
+    });
     expect(merged.statisticsRefreshedAt).toBe("2026-12-06T00:00:00.000Z");
     expect(merged.statisticsUnavailable).toBeUndefined();
   });
 
   it("preserves existing stats and flags unavailability when no stats are returned", () => {
     const merged = mergeStatisticsIntoMetadata(
-      { statistics: { viewCount: "10", likeCount: "2" } },
+      { statistics: { viewCount: "10", likeCount: "2", commentCount: "1" } },
       null,
       "2026-12-06T00:00:00.000Z",
     ) as Record<string, unknown>;
 
-    expect(merged.statistics).toEqual({ viewCount: "10", likeCount: "2" });
+    expect(merged.statistics).toEqual({
+      viewCount: "10",
+      likeCount: "2",
+      commentCount: "1",
+    });
     expect(merged.statisticsUnavailable).toBe(true);
     expect(merged.statisticsRefreshedAt).toBe("2026-12-06T00:00:00.000Z");
   });

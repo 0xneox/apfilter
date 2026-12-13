@@ -52,10 +52,9 @@ describe("environment validation", () => {
     expect(status.supabasePublicConfigured).toBe(true);
     expect(status.supabaseAdminConfigured).toBe(false);
     expect(status.youtubeConfigured).toBe(true);
-    expect(status.geminiConfigured).toBe(false);
     expect(status.sarvamConfigured).toBe(false);
     expect(status.missingCoreVars).toEqual(["SUPABASE_SERVICE_ROLE_KEY"]);
-    expect(status.missingPipelineVars).toContain("GEMINI_API_KEY");
+    expect(status.missingPipelineVars).toContain("SARVAM_API_KEY");
     expect(status.missingPipelineVars).not.toContain("YOUTUBE_DATA_API_KEY");
   });
 });

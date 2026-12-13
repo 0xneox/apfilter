@@ -14,10 +14,9 @@ import type { SourcePlatform } from "@/modules/providers/types";
 import { fetchYouTubeCaptions } from "@/modules/extraction/youtube-captions";
 import type { TranscriptSegment } from "@/modules/providers/transcription";
 import type { VisionAnalysisResult, VisionProvider } from "@/modules/providers/vision";
-import { OpenAIWhisperTranscriptionProvider } from "@/modules/transcription/openai-whisper";
 import { SarvamTranscriptionProvider } from "@/modules/transcription/sarvam-stt";
-import { GeminiVisionProvider } from "@/modules/vision/gemini-vision";
-import { OpenAIVisionProvider } from "@/modules/vision/openai-vision";
+import { SarvamVisionProvider } from "@/modules/vision/sarvam-vision";
+import { collectTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
 
 const logger = createLogger("media-enrichment");
 
@@ -56,9 +55,7 @@ function isAppErrorWithCode(error: unknown, code: string): error is AppError {
 
 function configuredVisionProvider(): VisionProvider | null {
   const env = getEnvironmentStatus();
-  if (env.openaiConfigured) return new OpenAIVisionProvider();
-  if (env.geminiConfigured) return new GeminiVisionProvider();
-  return null;
+  return env.sarvamConfigured ? new SarvamVisionProvider() : null;
 }
 
 export function shouldExtractPermittedMedia(input: {
@@ -124,6 +121,63 @@ async function persistTranscript(
   };
   const { error } = await supabase.from("transcripts").insert(row);
   if (error) throw new Error(`Failed to persist transcript: ${error.message}`);
+}
+
+function stringValuesFromJson(value: Json): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  return Object.values(value).flatMap((entry) => {
+    if (typeof entry === "string") return [entry];
+    if (!Array.isArray(entry)) return [];
+    return entry.filter((item): item is string => typeof item === "string");
+  });
+}
+
+async function loadTranscriptionKeyterms(
+  supabase: SupabaseClient<Database>,
+  input: EnrichmentJobContext,
+): Promise<string[]> {
+  let searchQuery = supabase
+    .from("search")
+    .select("id, client_id, name, keywords, approved_variants, linked_entity_ids")
+    .eq("id", input.searchId);
+  if (input.clientId) searchQuery = searchQuery.eq("client_id", input.clientId);
+  const { data: search, error: searchError } = await searchQuery.maybeSingle();
+  if (searchError || !search) {
+    throw new Error(searchError?.message ?? `Search ${input.searchId} not found.`);
+  }
+
+  const parsed = parseBooleanQuery(search.keywords ?? "");
+  const queryTerms = parsed.ok && parsed.ast ? collectTerms(parsed.ast) : [];
+  const approvedVariants =
+    search.approved_variants &&
+    typeof search.approved_variants === "object" &&
+    !Array.isArray(search.approved_variants)
+      ? Object.values(search.approved_variants).flatMap((value) =>
+          Array.isArray(value)
+            ? value.filter((term): term is string => typeof term === "string")
+            : [],
+        )
+      : [];
+  const entityIds = Array.isArray(search.linked_entity_ids)
+    ? search.linked_entity_ids
+    : [];
+  let entityTerms: string[] = [];
+  if (entityIds.length > 0) {
+    const { data, error } = await supabase
+      .from("protected_entity")
+      .select("name, aliases, handles, official_accounts")
+      .eq("client_id", search.client_id)
+      .in("id", entityIds);
+    if (error) throw new Error(error.message);
+    entityTerms = (data ?? []).flatMap((entity) => [
+      entity.name,
+      ...(entity.aliases ?? []),
+      ...stringValuesFromJson(entity.handles),
+      ...stringValuesFromJson(entity.official_accounts),
+    ]);
+  }
+
+  return [search.name, ...queryTerms, ...approvedVariants, ...entityTerms];
 }
 
 async function persistExtractedAssets(
@@ -383,40 +437,28 @@ export async function transcribeForDetection(
 
     if (audio) {
       const env = getEnvironmentStatus();
-      const providers = [
-        ...(env.sarvamConfigured ? [new SarvamTranscriptionProvider()] : []),
-        ...(env.openaiConfigured ? [new OpenAIWhisperTranscriptionProvider()] : []),
-      ];
-      let lastError: unknown = null;
-      for (const provider of providers) {
-        let result: Awaited<ReturnType<typeof provider.transcribeAudio>>;
+      if (env.sarvamConfigured) {
+        const provider = new SarvamTranscriptionProvider();
         try {
-          result = await provider.transcribeAudio({
+          const keyterms = await loadTranscriptionKeyterms(supabase, input);
+          const result = await provider.transcribeAudio({
             videoId: video.id,
             audioStorageBucket: audio.storage_bucket,
             audioStoragePath: audio.storage_path,
             languageHint: video.language ?? undefined,
+            keyterms,
           });
+          if (result.fullText.trim()) {
+            await persistTranscript(supabase, video.id, result);
+            transcriptCreated = true;
+            note = `Transcript created with ${provider.name}.`;
+          }
         } catch (error) {
-          lastError = error;
-          logger.warn("Transcription provider failed; trying configured fallback", {
-            contentItemId: video.id,
-            provider: provider.name,
-            error: error instanceof Error ? error.message : "unknown",
-          });
-          continue;
+          note = `Sarvam transcription failed; detection continues without transcript: ${
+            error instanceof Error ? error.message : "unknown provider error"
+          }`;
+          logger.error(note, { contentItemId: video.id });
         }
-        if (!result.fullText.trim()) continue;
-        await persistTranscript(supabase, video.id, result);
-        transcriptCreated = true;
-        note = `Transcript created with ${provider.name}.`;
-        break;
-      }
-      if (!transcriptCreated && lastError) {
-        note = `Transcription failed; detection continues without transcript: ${
-          lastError instanceof Error ? lastError.message : "unknown provider error"
-        }`;
-        logger.error(note, { contentItemId: video.id });
       }
     }
   } else {

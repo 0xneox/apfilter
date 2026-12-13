@@ -4,7 +4,7 @@ import { getServerEnv } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { captureException, initTelemetry } from "@/lib/telemetry";
-import { runMonitoringCycle } from "@/modules/monitoring/runner";
+import { runScheduledMonitoringCycles } from "@/modules/monitoring/runner";
 import { processQueueOnce } from "@/modules/queue/consumer";
 import { enqueueDueSchedules } from "@/modules/export/report";
 
@@ -80,22 +80,28 @@ async function main(): Promise<void> {
   while (!controller.signal.aborted) {
     const cycleStart = Date.now();
     try {
-      const report = await runMonitoringCycle();
-      logger.info("Worker monitoring cycle succeeded", {
-        target: report.targetName,
-        scans: report.scans.map((s) => ({
-          platform: s.platform,
-          status: s.status,
-          discovered: s.videosDiscovered,
-          duplicates: s.duplicatesSkipped,
-          quota: s.quotaUnitsUsed,
+      const report = await runScheduledMonitoringCycles();
+      logger.info("Worker scheduled monitoring batch completed", {
+        targetsProcessed: report.cycles.length,
+        targetsSkipped: report.skippedTargets.length,
+        failures: report.failures,
+        cycles: report.cycles.map((cycle) => ({
+          target: cycle.targetName,
+          scans: cycle.scans.map((scan) => ({
+            platform: scan.platform,
+            status: scan.status,
+            discovered: scan.videosDiscovered,
+            duplicates: scan.duplicatesSkipped,
+            quota: scan.quotaUnitsUsed,
+          })),
+          analyzed: cycle.analysis.succeeded,
+          newlyFlagged: cycle.analysis.newlyFlaggedAdverseCount,
+          adverseTotal: cycle.exportSnapshot.adverseCount,
+          localCsvPath: cycle.exportSnapshot.localCsvPath,
+          localXlsxPath: cycle.exportSnapshot.localXlsxPath,
         })),
-        analyzed: report.analysis.succeeded,
-        newlyFlagged: report.analysis.newlyFlaggedAdverseCount,
-        adverseTotal: report.exportSnapshot.adverseCount,
-        localCsvPath: report.exportSnapshot.localCsvPath,
-        localXlsxPath: report.exportSnapshot.localXlsxPath,
       });
+      if (once && report.failures.length > 0) process.exitCode = 1;
     } catch (error) {
       logger.error("Worker monitoring cycle failed", {
         error: error instanceof Error ? error.message : "unknown",

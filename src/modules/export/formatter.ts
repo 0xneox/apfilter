@@ -72,6 +72,9 @@ export interface ExportIntelligenceRow {
   liveStatus: string;
   publishedAt: string;
   discoveredAt: string;
+  views: number | null;
+  comments: number | null;
+  channelCountry: string;
   matchConfidence: number | null;
   isAboutTarget: boolean | null;
   identityConfidence: number | null;
@@ -87,6 +90,7 @@ export interface ExportIntelligenceRow {
   decisionAt: string;
   accountLink: string;
   evidencePackLink: string;
+  screenshotStatus: string;
   evidenceHashes: string;
   aiDetection: string;
 }
@@ -106,7 +110,10 @@ export const EXPORT_COLUMNS = [
   { key: "accessMethod", header: "Access Method", width: 22 },
   { key: "ingestionStatus", header: "Ingestion Status", width: 20 },
   { key: "liveStatus", header: "Live Status", width: 14 },
-  { key: "publishedAt", header: "Published At", width: 22 },
+  { key: "publishedAt", header: "Date Uploaded", width: 22 },
+  { key: "views", header: "Views", width: 14 },
+  { key: "comments", header: "Comments", width: 14 },
+  { key: "channelCountry", header: "Channel Country", width: 20 },
   { key: "discoveredAt", header: "Discovered At", width: 22 },
   { key: "matchConfidence", header: "Match Confidence", width: 18 },
   { key: "aiSummary", header: "AI Summary", width: 48 },
@@ -118,6 +125,7 @@ export const EXPORT_COLUMNS = [
   { key: "decisionAt", header: "Decision Time", width: 22 },
   { key: "accountLink", header: "Account Link", width: 42 },
   { key: "evidencePackLink", header: "Evidence Pack Link", width: 54 },
+  { key: "screenshotStatus", header: "Evidence Screenshot", width: 28 },
   { key: "evidenceHashes", header: "Evidence SHA-256", width: 72 },
   { key: "aiDetection", header: "AI Detection", width: 30 },
 ] as const satisfies readonly {
@@ -130,9 +138,19 @@ const DEFAULT_XLSX_COLUMNS: readonly string[] = [
   "platform", "category", "isAboutTarget", "identityConfidence",
   "categoryConfidence", "title", "channelName", "originalUrl", "aiSummary",
   "evidenceSummary", "claimsSummary", "latestReviewDecision", "accessMethod",
-  "publishedAt", "discoveredAt", "matchConfidence", "liveStatus", "severityTier", "aiDetection",
-  "decisionMaker", "decisionAt", "evidencePackLink", "evidenceHashes", "accountLink",
+  "publishedAt", "views", "comments", "channelCountry", "discoveredAt",
+  "matchConfidence", "liveStatus", "severityTier", "aiDetection",
+  "decisionMaker", "decisionAt", "evidencePackLink", "screenshotStatus",
+  "evidenceHashes", "accountLink",
 ];
+
+export interface ExportScreenshotAttachment {
+  videoId: string;
+  title: string;
+  publishedAt: string;
+  buffer: Buffer;
+  extension: "jpeg" | "png";
+}
 
 export function validExportColumns(columns: readonly string[]): string[] {
   const allowed = new Set<string>(EXPORT_COLUMNS.map(({ key }) => key));
@@ -182,6 +200,7 @@ export function buildCsvString(rows: ExportIntelligenceRow[], selectedColumns: r
 export async function buildXlsxBuffer(
   rows: ExportIntelligenceRow[],
   selectedColumns: readonly string[] = [],
+  screenshots: ExportScreenshotAttachment[] = [],
 ): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Reputation Intelligence Engine";
@@ -217,6 +236,41 @@ export async function buildXlsxBuffer(
         urlCell.value = { text: url, hyperlink: url };
         urlCell.font = { color: { argb: "FF0284C7" }, underline: true };
       }
+    }
+  }
+
+  if (screenshots.length > 0) {
+    const evidenceSheet = workbook.addWorksheet("Evidence Screenshots", {
+      views: [{ state: "frozen", ySplit: 1 }],
+    });
+    evidenceSheet.columns = [
+      { header: "Video ID", key: "videoId", width: 38 },
+      { header: "Title", key: "title", width: 42 },
+      { header: "Date Uploaded", key: "publishedAt", width: 24 },
+      { header: "Screenshot", key: "screenshot", width: 42 },
+    ];
+    evidenceSheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    evidenceSheet.getRow(1).fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: "FF0F172A" },
+    };
+    for (const screenshot of screenshots) {
+      const row = evidenceSheet.addRow({
+        videoId: screenshot.videoId,
+        title: screenshot.title,
+        publishedAt: screenshot.publishedAt,
+      });
+      row.height = 100;
+      const imageId = workbook.addImage({
+        base64: screenshot.buffer.toString("base64"),
+        extension: screenshot.extension,
+      });
+      evidenceSheet.addImage(imageId, {
+        tl: { col: 3, row: row.number - 1 },
+        ext: { width: 280, height: 90 },
+        editAs: "oneCell",
+      });
     }
   }
 

@@ -20,7 +20,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createLogger } from "@/lib/logger";
 import type { Database, Json } from "@/lib/supabase/types";
 import { collectOfficialExclusions } from "@/modules/clients/service";
-import { classifyWithFallback } from "@/modules/classification/classify";
+import { classifyWithSarvam } from "@/modules/classification/classify";
 import { roundTo3 } from "@/modules/detection/confidence";
 import { evaluateExclusions } from "@/modules/detection/exclusions";
 import { runFuzzyStage } from "@/modules/detection/fuzzy";
@@ -39,6 +39,8 @@ const MAX_TRANSCRIPT_SOURCES = 300;
 const MAX_OCR_SOURCES = 40;
 
 type TargetRow = Database["public"]["Tables"]["targets"]["Row"];
+type SearchRow = Database["public"]["Tables"]["search"]["Row"];
+type ProtectedEntityRow = Database["public"]["Tables"]["protected_entity"]["Row"];
 type MatchUpdate = Database["public"]["Tables"]["match"]["Update"];
 
 export type DetectionOutcome = "match" | "excluded" | "below_gate";
@@ -101,35 +103,60 @@ function readChannelHandle(raw: Json): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function buildTargetContext(target: TargetRow | null, fallbackName: string): TargetContextInput {
-  if (!target) {
-    return {
-      id: "unknown",
-      slug: "unknown",
-      primaryName: fallbackName,
-      aliases: [],
-      contextKeywords: [],
-      exclusionKeywords: [],
-      disambiguationNotes: "",
-    };
-  }
-  return {
-    id: target.id,
-    slug: target.slug,
-    primaryName: target.primary_name,
-    aliases: target.aliases ?? [],
-    contextKeywords: target.context_keywords ?? [],
-    exclusionKeywords: target.exclusion_keywords ?? [],
-    disambiguationNotes: target.disambiguation_notes ?? "",
-  };
-}
+export function buildSearchTargetContext(
+  search: Pick<
+    SearchRow,
+    "id" | "name" | "keywords" | "approved_variants" | "exclusion_keywords"
+  >,
+  target: Pick<
+    TargetRow,
+    | "id"
+    | "slug"
+    | "primary_name"
+    | "aliases"
+    | "context_keywords"
+    | "exclusion_keywords"
+    | "disambiguation_notes"
+  > | null,
+  linkedEntities: Array<
+    Pick<ProtectedEntityRow, "name" | "aliases" | "handles" | "official_accounts">
+  >,
+): TargetContextInput {
+  const searchName = search.name.trim();
+  const targetMatchesSearch =
+    target?.primary_name.trim().toLocaleLowerCase() === searchName.toLocaleLowerCase();
+  const approvedVariants = readApprovedVariants(search.approved_variants);
+  const parsed = parseBooleanQuery(search.keywords ?? "");
+  const queryTerms = parsed.ok && parsed.ast ? collectTerms(parsed.ast) : [];
+  const entityAliases = linkedEntities.flatMap((entity) => [
+    entity.name,
+    ...(entity.aliases ?? []),
+    ...collectOfficialExclusions([entity]),
+  ]);
+  const aliases = new Set([
+    ...Object.values(approvedVariants).flat(),
+    ...entityAliases,
+    ...(targetMatchesSearch ? target?.aliases ?? [] : []),
+  ]);
+  const contextKeywords = new Set([
+    ...queryTerms,
+    ...linkedEntities.map((entity) => entity.name),
+    ...(targetMatchesSearch ? target?.context_keywords ?? [] : []),
+  ]);
 
-async function loadOfficialAccounts(
-  supabase: SupabaseClient<Database>,
-  clientId: string,
-): Promise<string[]> {
-  const { data } = await supabase.from("protected_entity").select("*").eq("client_id", clientId);
-  return collectOfficialExclusions(data ?? []);
+  return {
+    id: targetMatchesSearch ? target.id : search.id,
+    slug: targetMatchesSearch ? target.slug : `search-${search.id}`,
+    primaryName: searchName,
+    aliases: [...aliases].filter(Boolean),
+    officialAccounts: collectOfficialExclusions(linkedEntities),
+    contextKeywords: [...contextKeywords].filter(Boolean),
+    exclusionKeywords: [
+      ...(search.exclusion_keywords ?? []),
+      ...(targetMatchesSearch ? target?.exclusion_keywords ?? [] : []),
+    ],
+    disambiguationNotes: targetMatchesSearch ? target?.disambiguation_notes ?? "" : "",
+  };
 }
 
 /**
@@ -163,6 +190,32 @@ export async function runDetection(options: {
   }
 
   const clientId = search.client_id;
+  if (video.client_id && video.client_id !== clientId) {
+    throw new Error("Content item and search belong to different clients.");
+  }
+  let linkedTarget: TargetRow | null = null;
+  if (video.target_id) {
+    const { data: target, error: targetError } = await supabase
+      .from("targets")
+      .select("*")
+      .eq("id", video.target_id)
+      .maybeSingle();
+    if (targetError) throw new Error(targetError.message);
+    linkedTarget = target ?? null;
+  }
+  const linkedEntityIds = Array.isArray(search.linked_entity_ids)
+    ? search.linked_entity_ids
+    : [];
+  let linkedEntities: ProtectedEntityRow[] = [];
+  if (linkedEntityIds.length > 0) {
+    const { data, error } = await supabase
+      .from("protected_entity")
+      .select("*")
+      .eq("client_id", clientId)
+      .in("id", linkedEntityIds);
+    if (error) throw new Error(error.message);
+    linkedEntities = data ?? [];
+  }
 
   // Gather the text channels: metadata plus any extracted transcript / OCR.
   const { data: transcriptRow } = await supabase
@@ -200,7 +253,7 @@ export async function runDetection(options: {
 
   // Stage 5 — exclusions run before scoring so an excluded candidate never
   // becomes a Match. The drop is logged, not deleted, so recall can be audited.
-  const officialAccounts = await loadOfficialAccounts(supabase, clientId);
+  const officialAccounts = collectOfficialExclusions(linkedEntities);
   const exclusionHits = evaluateExclusions({
     text: sources.map((source) => source.text).join("\n"),
     channelName: video.channel_name,
@@ -258,14 +311,8 @@ export async function runDetection(options: {
   // Stage 10 — LLM classification, a signal only, above the keyword gate.
   let classification: ClassificationResult | null = null;
   let llmSignal: DetectionSignal | null = null;
-  const { data: target } = await supabase
-    .from("targets")
-    .select("*")
-    .eq("id", video.target_id)
-    .maybeSingle();
-
   try {
-    classification = await classifyWithFallback({
+    classification = await classifyWithSarvam({
       videoId: video.id,
       canonicalUrl: video.canonical_url,
       title: video.title,
@@ -276,7 +323,7 @@ export async function runDetection(options: {
       ocrTextEntries: ocrEntries,
       visualSummary: "",
       visionFindings: [],
-      target: buildTargetContext(target ?? null, search.name),
+      target: buildSearchTargetContext(search, linkedTarget, linkedEntities),
     });
     llmSignal = buildLlmSignal({ classification, hasTranscript, hasFrames });
   } catch (error) {

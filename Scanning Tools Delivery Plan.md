@@ -10,8 +10,9 @@ multi-tenant **Scanning Tools** product described in the PRD.
 ### Current implementation notes (Dec 12, 2026)
 - Client search-count and daily scan limits are database-enforced in migration `0023_client_quota_enforcement.sql`; monthly spend remains unmetered and is not enforced.
 - Search-backed scans chain through media extraction, transcription, and detection. Extraction only processes permitted/local media, uses YouTube captions when available, and continues with an explicit warning when media enrichment is unavailable.
-- Reports include decision-maker/time, live status, match confidence, account links, evidence-pack download links, and evidence file hashes; migration `0024_report_live_status.sql` adds the live-status field.
-- Migrations `0023` and `0024` and their SQL tests have not yet been confirmed against the live database. OTP/email/SMS delivery remains dependent on provider configuration.
+- Reports include decision-maker/time, live status, match confidence, YouTube upload date, views, comments, channel country, account links, evidence-pack links, and evidence file hashes; XLSX reports attach captured screenshots on a dedicated worksheet.
+- Classification, transcription, embeddings, and vision/OCR use the Sarvam API key; OpenAI and Gemini API credentials are no longer required.
+- Migrations `0023`–`0025` and their SQL tests have not yet been confirmed against the live database. OTP/email/SMS delivery remains dependent on provider configuration.
 
 ---
 
@@ -217,7 +218,7 @@ One **connector per platform** behind a common interface: `search`, `fetchPost`,
 - **Scope:** EX-1…EX-5; Screen E; Q1, Q11.
 - **Deliverables:** CSV/Excel of the filtered view with **no row cap**; large exports as background jobs; fixed column set + per-export columns + saved presets; scheduled exports; export logging; report screen (build from confirmed matches for a period) with **team-lead approval**; **emailed summary to OTP-verified email + mobile**.
 - **Exit criteria:** Team lead can approve and send a period report; a scheduled weekly export runs unattended.
-- **Verification status:** Report correctness, filters/columns, tenant safeguards and idempotent schedule enqueue are implemented. Forward-only migrations `0022_sprint7_integrity.sql`, `0023_client_quota_enforcement.sql`, and `0024_report_live_status.sql` are present. Sprint 7 is not production-verified until migrations are confirmed applied and the RLS suite passes against the database. OTP/email/SMS provider setup and live delivery remain deferred; do not treat delivery as verified.
+- **Verification status:** Report correctness, filters/columns, tenant safeguards and idempotent schedule enqueue are implemented. Forward-only migrations `0022_sprint7_integrity.sql`, `0023_client_quota_enforcement.sql`, `0024_report_live_status.sql`, and `0025_sarvam_embeddings.sql` are present. Sprint 7 is not production-verified until migrations are confirmed applied and the RLS suite passes against the database. OTP/email/SMS provider setup and live delivery remain deferred; do not treat delivery as verified.
 
 ### Sprint 8 — Mobile, alerts & ops hardening
 - **Goal:** Close Phase 1 and reach "in daily use".
@@ -312,8 +313,8 @@ One **connector per platform** behind a common interface: `search`, `fetchPost`,
 Costs split into what already exists vs. what the pivot newly introduces. Prices change — verify before budgeting.
 
 ### 13.1 Baseline (unchanged vendors)
-Supabase (Postgres/Auth/Storage/pgvector) · Vercel (web) · GCP VM (worker) · YouTube Data API v3 (free quota) · OpenAI (classify + embeddings + Whisper) · Sarvam (STT + chat) · Meta Graph API (free) · Google Sheets/Drive (free) · Sentry (free tier).
-> `GEMINI_API_KEY` stays wired in code but is **not used** (Sarvam + OpenAI are the verified providers).
+Supabase (Postgres/Auth/Storage/pgvector) · Vercel (web) · GCP VM (worker) · YouTube Data API v3 (free quota) · Sarvam API (classification + embeddings + STT + vision) · Meta Graph API (free) · Google Sheets/Drive (free) · Sentry (free tier).
+> Only `SARVAM_API_KEY` is used for language, embedding, transcription, and vision model calls.
 
 ### 13.2 New APIs / paid services the pivot adds
 | New need | PRD ref | Cost type |
@@ -325,7 +326,7 @@ Supabase (Postgres/Auth/Storage/pgvector) · Vercel (web) · GCP VM (worker) · 
 | Image embeddings in pgvector (Phase 2) | Detection 8 | New (embeddings + storage) |
 
 ### 13.3 Existing APIs whose cost/limits grow with multi-tenancy
-- **More clients → more scans**: OpenAI + Sarvam scale ≈ linearly with searches × platforms.
+- **More clients → more scans**: Sarvam API usage scales ≈ linearly with searches × platforms.
 - **Regional languages (Phase 1.2)**: more STT minutes.
 - **Transcripts + OCR**: caption download = 200 YouTube units/call; STT per minute.
 - **YouTube search quota**: >100 searches/day needs a compliance audit (free, but a process).
@@ -344,7 +345,7 @@ Meta App Review + business verification · YouTube compliance audit · X pay-per
 Telegram (legal-gated) · third-party data vendors/scrapers (out of scope P1) · Meta Content Library (not eligible) · Gemini (rejected).
 
 ### 13.8 The three real budget drivers
-1. Usage-scaled LLM/STT (OpenAI + Sarvam) — grows with every client × platform × video.
+1. Usage-scaled Sarvam LLM/STT/vision/embedding requests — grows with every client × platform × video.
 2. Evidence storage (write-once, versioned) — grows silently, never shrinks inside retention.
 3. Genuinely new vendors: email/OTP (incl. SMS) + X API + possible paid OCR.
 

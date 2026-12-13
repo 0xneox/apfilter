@@ -50,6 +50,7 @@ interface YouTubeChannelsResponse {
     id: string;
     snippet?: {
       customUrl?: string;
+      country?: string;
     };
     statistics?: {
       subscriberCount?: string;
@@ -211,7 +212,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
 
     const map = new Map<
       string,
-      { customUrl: string | null; subscriberCount: string | null }
+      { customUrl: string | null; subscriberCount: string | null; country: string | null }
     >();
 
     try {
@@ -232,6 +233,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
           map.set(ch.id, {
             customUrl: ch.snippet?.customUrl ?? null,
             subscriberCount: ch.statistics?.subscriberCount ?? null,
+            country: ch.snippet?.country ?? null,
           });
         }
       }
@@ -247,6 +249,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
       candidate.rawMetadata = {
         ...candidate.rawMetadata,
         channelHandle: info.customUrl,
+        channelCountry: info.country,
         channelStatistics: {
           subscriberCount: info.subscriberCount,
         },

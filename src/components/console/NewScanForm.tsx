@@ -9,6 +9,11 @@ interface ClientOption {
   name: string;
 }
 
+interface ExistingSearch {
+  id: string;
+  name: string;
+}
+
 interface NewScanFormProps {
   clients: ClientOption[];
   initialClientId: string | null;
@@ -54,6 +59,7 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
 
   const [preview, setPreview] = useState<VariantMap>({});
   const [approved, setApproved] = useState<VariantMap>({});
+  const [existingSearch, setExistingSearch] = useState<ExistingSearch | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -73,6 +79,82 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
         : [...selected, value];
       return { ...current, [term]: next };
     });
+  }
+
+  function searchConfig() {
+    return {
+      category,
+      name: name.trim(),
+      keywords: keywords.trim(),
+      approvedVariants: approved,
+      exclusionKeywords: [],
+      exclusionAccounts: [],
+      exclusionDomains: [],
+      platforms,
+      languages,
+      schedule: "manual",
+      intervalHours: null,
+      backSearchFrom: null,
+      backSearchTo: null,
+      confidenceThreshold: 0.5,
+      linkedEntityIds: [],
+    };
+  }
+
+  function existingSearchPatch() {
+    return {
+      category,
+      name: name.trim(),
+      keywords: keywords.trim(),
+      approvedVariants: approved,
+      platforms,
+      languages,
+      status: "active",
+    };
+  }
+
+  async function startScan(searchId: string) {
+    const scanResponse = await fetch("/api/scans", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ searchId, platform: platforms[0] }),
+    });
+    const scanPayload = (await scanResponse.json()) as {
+      scanRunId?: string;
+      error?: string;
+    };
+    if (!scanResponse.ok || !scanPayload.scanRunId) {
+      setErrorMessage(scanPayload.error ?? "Search saved, but the scan could not start.");
+      return;
+    }
+
+    router.push(`/console/scans/${scanPayload.scanRunId}`);
+  }
+
+  async function updateExistingAndStart() {
+    if (!existingSearch) return;
+
+    setErrorMessage(null);
+    setBusy(true);
+    try {
+      const updateResponse = await fetch(`/api/searches/${existingSearch.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(existingSearchPatch()),
+      });
+      const updatePayload = (await updateResponse.json()) as { error?: string };
+      if (!updateResponse.ok) {
+        setErrorMessage(updatePayload.error ?? "Could not update the existing search.");
+        return;
+      }
+
+      setExistingSearch(null);
+      await startScan(existingSearch.id);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Failed to update the search.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   const loadVariants = useCallback(async () => {
@@ -131,29 +213,16 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId,
-          ownerId: null,
-          category,
-          name: name.trim(),
-          keywords: keywords.trim(),
-          approvedVariants: approved,
-          exclusionKeywords: [],
-          exclusionAccounts: [],
-          exclusionDomains: [],
-          platforms,
-          languages,
-          schedule: "manual",
-          intervalHours: null,
-          backSearchFrom: null,
-          backSearchTo: null,
-          confidenceThreshold: 0.5,
-          linkedEntityIds: [],
+          ...searchConfig(),
         }),
       });
       const createPayload = (await createResponse.json()) as {
         search?: { id: string };
+        existingSearch?: ExistingSearch | null;
         error?: string;
       };
       if (!createResponse.ok || !createPayload.search) {
+        setExistingSearch(createPayload.existingSearch ?? null);
         setErrorMessage(createPayload.error ?? "Could not create the search.");
         return;
       }
@@ -167,21 +236,7 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
         body: JSON.stringify({ status: "active" }),
       }).catch(() => undefined);
 
-      const scanResponse = await fetch("/api/scans", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ searchId, platform: platforms[0] }),
-      });
-      const scanPayload = (await scanResponse.json()) as {
-        scanRunId?: string;
-        error?: string;
-      };
-      if (!scanResponse.ok || !scanPayload.scanRunId) {
-        setErrorMessage(scanPayload.error ?? "Search saved, but the scan could not start.");
-        return;
-      }
-
-      router.push(`/console/scans/${scanPayload.scanRunId}`);
+      await startScan(searchId);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to start the scan.");
     } finally {
@@ -197,7 +252,11 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
             <label className="mb-1 block text-[11px] font-medium text-slate-400">Client</label>
             <select
               value={clientId}
-              onChange={(event) => setClientId(event.target.value)}
+              onChange={(event) => {
+                setClientId(event.target.value);
+                setExistingSearch(null);
+                setErrorMessage(null);
+              }}
               className={inputClass}
             >
               {clients.map((client) => (
@@ -215,8 +274,12 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
             <input
               type="text"
               value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. Acharya Prashant"
+              onChange={(event) => {
+                setName(event.target.value);
+                setExistingSearch(null);
+                setErrorMessage(null);
+              }}
+              placeholder="e.g. a public figure or brand"
               className={inputClass}
             />
           </div>
@@ -230,7 +293,7 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
               onChange={(event) => setKeywords(event.target.value)}
               onBlur={loadVariants}
               rows={3}
-              placeholder='"acharya prashant" OR "प्रशांत" OR acharyaprashant'
+              placeholder='"brand or person name" OR "known alias"'
               className={inputClass}
             />
             <p className="mt-1 text-[10px] text-slate-500">
@@ -364,6 +427,34 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
       {errorMessage && (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
           {errorMessage}
+          {existingSearch && (
+            <div className="mt-3">
+              <p className="mb-2">
+                Existing search: <strong>{existingSearch.name}</strong>
+              </p>
+              <p className="mb-2">
+                You can update its settings with the values above and start a new scan.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => router.push(`/console/review?searchId=${existingSearch.id}`)}
+                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-slate-800"
+                >
+                  View existing results
+                </button>
+                <button
+                  type="button"
+                  onClick={updateExistingAndStart}
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  Update existing search &amp; start scan
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -19,8 +19,11 @@ and a **Cloudflare** account for DNS.
 > no persistent process, no writable filesystem, no `ffmpeg` binary, and strict
 > CPU limits. Cloudflare is used here only for DNS/CDN in front of the console.
 
-The cycle is guarded by a DB job lease, so even if both the Vercel cron and the
-VM worker fire at once, only one cycle runs.
+Scheduled cycles visit eligible active clients and their due searches. Manual
+searches remain on-demand; daily/weekly searches run after their configured
+interval has elapsed. A best-effort per-target DB lease prevents redundant
+work when the Vercel cron and VM worker overlap; an already leased target is
+logged as skipped while other targets continue.
 
 ---
 
@@ -28,7 +31,7 @@ VM worker fire at once, only one cycle runs.
 
 1. `gcloud` CLI authenticated: `gcloud auth login` and `gcloud config set project YOUR_PROJECT`.
 2. Supabase project URL + keys (Settings → API).
-3. Provider keys: `YOUTUBE_DATA_API_KEY`, `OPENAI_API_KEY`, `SARVAM_API_KEY` (+ Meta keys if scanning Instagram).
+3. Provider keys: `YOUTUBE_DATA_API_KEY`, `SARVAM_API_KEY` (+ Meta keys if scanning Instagram).
 4. Optional: a Sentry project DSN, an alert webhook URL (Slack/Teams/Discord).
 
 ---
@@ -52,7 +55,7 @@ gcloud compute instances create rie-worker \
 
 - `asia-south1` (Mumbai) keeps latency low to Indian target content.
 - **No inbound firewall rules are needed** — the worker only makes outbound
-  calls (YouTube, OpenAI/Sarvam, Supabase). Leave the default SSH rule as-is.
+  calls (YouTube, Sarvam, Supabase). Leave the default SSH rule as-is.
 - e2-small fits comfortably inside typical GCP credits. Shrink to e2-micro if
   you want to stretch credits, at the cost of slower analysis.
 
@@ -91,7 +94,7 @@ sudo chown root:rie /etc/rie/worker.env && sudo chmod 640 /etc/rie/worker.env
 
 Key values:
 
-- `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_DATA_API_KEY`, `OPENAI_API_KEY`, `SARVAM_API_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_DATA_API_KEY`, `SARVAM_API_KEY`
 - `LOG_FILE_PATH=/var/log/rie/worker.log` (the app rotates this file itself)
 - `EXPORT_OUTPUT_DIR=/var/lib/rie/exports`
 - `SENTRY_DSN` (error tracking — see §8)
@@ -104,7 +107,7 @@ Key values:
 
 ## 6. Apply Supabase migrations
 
-The app needs migrations `0001` … `0010`. Either:
+Apply every numbered migration in `supabase/migrations/` in order, including new migrations added by this release. Either:
 
 **Option A — Supabase CLI (from your laptop):**
 
@@ -117,6 +120,36 @@ supabase db push
 order. After adding columns, run `notify pgrst, 'reload schema';` so PostgREST
 picks up the change.
 
+### 6a. Sarvam embedding rollout (migrations 0025–0026)
+
+The semantic-search migration ships in two steps that must run in order:
+
+1. Apply `0025_sarvam_embeddings.sql` — adds `analyses.embedding_sarvam`, its
+   HNSW index, and the `search_analyses_semantic_sarvam` RPC. Semantic search
+   starts working immediately for **new** analyses only.
+2. Backfill existing analyses so previously scanned videos re-enter semantic
+   results:
+
+   ```bash
+   cd /opt/apfilter
+   sudo -u rie npm run backfill-embeddings -- --dry-run   # preview candidate count
+   sudo -u rie npm run backfill-embeddings                # embed latest analysis per video
+   ```
+
+   Requires `SARVAM_API_KEY` in `/etc/rie/worker.env`. The script processes only
+   the latest analysis per video (matching the RPC), rebuilds the embedding
+   input from stored title + summary + OCR + transcript, and supports
+   `--limit N` for a staged rollout. Re-run it any time new analyses land
+   without vectors (it is idempotent — it only touches rows where
+   `embedding_sarvam is null`).
+3. Apply `0026_drop_legacy_embedding_rpc.sql` **after** the backfill completes.
+   It drops the old OpenAI 1536-dim `search_analyses_semantic` RPC; the
+   `analyses.embedding` column and its data are retained for audit.
+
+> Note: backfilled vectors omit the vision model's visual summary (it is not
+> persisted), so they are slightly less rich than vectors produced during the
+> live pipeline. Re-running analysis on a video regenerates a full vector.
+
 ---
 
 ## 7. Start and verify the worker
@@ -127,8 +160,11 @@ sudo systemctl status acharya-rie-worker
 journalctl -u acharya-rie-worker -f
 ```
 
-You should see `24/7 Reputation Intelligence worker started` followed by cycle
-logs. Sanity-check that cycles are landing in the DB:
+You should see `24/7 Reputation Intelligence worker started` followed by
+scheduled-batch and queue logs. The worker checks due searches across active
+clients, while manual searches run when started from the console. Audio that
+exceeds Sarvam's 30-second synchronous limit is sent through Sarvam's Batch API.
+Sanity-check that scan runs are landing in the DB:
 
 ```sql
 select id, trigger_type, status, started_at, finished_at

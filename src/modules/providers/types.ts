@@ -62,6 +62,7 @@ export interface TargetContextInput {
   slug: string;
   primaryName: string;
   aliases: string[];
+  officialAccounts?: string[];
   contextKeywords: string[];
   exclusionKeywords: string[];
   disambiguationNotes: string;

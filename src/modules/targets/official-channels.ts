@@ -1,3 +1,5 @@
+import { INITIAL_TARGET_SLUG } from "@/modules/targets/defaults";
+
 export interface OfficialChannelEntry {
   platform: "YouTube" | "Instagram" | "Facebook" | "X" | "Other";
   channelCode: string;
@@ -429,4 +431,15 @@ export function isOfficialChannel(input: {
   channelHandle?: string | null;
 }): boolean {
   return matchOfficialChannel(input) !== null;
+}
+
+export function isOfficialChannelForTarget(
+  targetSlug: string,
+  input: {
+    channelId?: string | null;
+    channelName?: string | null;
+    channelHandle?: string | null;
+  },
+): boolean {
+  return targetSlug === INITIAL_TARGET_SLUG && isOfficialChannel(input);
 }

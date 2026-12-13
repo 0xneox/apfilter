@@ -423,7 +423,7 @@ export async function syncOrmTrackerToGoogleDrive(options: {
   items: EnrichedDiscoveryItem[];
 }): Promise<GoogleSyncReport> {
   const env = getServerEnv();
-  const datasets = buildOrmTrackerDatasets(options.items);
+  const datasets = buildOrmTrackerDatasets(options.items, options.targetSlug);
 
   if (env.GOOGLE_SHEETS_WEBHOOK_URL && !env.GOOGLE_SERVICE_ACCOUNT_JSON) {
     const webhookRes = await fetch(env.GOOGLE_SHEETS_WEBHOOK_URL, {
@@ -809,7 +809,11 @@ export async function syncOrmTrackerToGoogleDrive(options: {
   }
 
   if (env.GOOGLE_DRIVE_FOLDER_ID) {
-    const xlsxBuffer = await buildOrmTrackerXlsxBuffer(options.items);
+    const xlsxBuffer = await buildOrmTrackerXlsxBuffer(
+      options.items,
+      [],
+      options.targetSlug,
+    );
     const uploaded = await uploadOrReplaceXlsxInDrive({
       token,
       folderId: env.GOOGLE_DRIVE_FOLDER_ID,

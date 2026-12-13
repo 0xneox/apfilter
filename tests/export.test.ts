@@ -1,6 +1,8 @@
 import ExcelJS from "exceljs";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 import type { EnrichedDiscoveryItem } from "@/modules/discovery/queries";
+import type { Database } from "@/lib/supabase/types";
 import {
   buildAccountLink,
   buildCsvString,
@@ -14,11 +16,13 @@ import {
 import {
   confirmedMatchIdsForPeriod,
   filterReportRows,
+  loadEvidenceScreenshotAttachments,
   matchConfidenceInRange,
   nextScheduledRun,
   reportCategory,
 } from "@/modules/export/report";
 import { isOfficialChannel } from "@/modules/targets/official-channels";
+import { INITIAL_TARGET_SLUG } from "@/modules/targets/defaults";
 
 const SAMPLE_ROWS: ExportIntelligenceRow[] = [
   {
@@ -33,6 +37,9 @@ const SAMPLE_ROWS: ExportIntelligenceRow[] = [
     liveStatus: "unknown",
     publishedAt: "2026-12-01T10:00:00Z",
     discoveredAt: "2026-12-06T03:00:00Z",
+    views: 12345,
+    comments: 234,
+    channelCountry: "IN",
     matchConfidence: 0.91,
     isAboutTarget: true,
     identityConfidence: 0.94,
@@ -47,6 +54,7 @@ const SAMPLE_ROWS: ExportIntelligenceRow[] = [
     decisionAt: "2026-12-07T10:00:00Z",
     accountLink: "https://www.youtube.com/channel/UCabc",
     evidencePackLink: "/api/matches/match-1/evidence/pack-1/download",
+    screenshotStatus: "Attached to Evidence Screenshots sheet",
     evidenceHashes: "screenshot.jpg: abc123",
     aiDetection: "",
   },
@@ -94,12 +102,43 @@ describe("intelligence export formatter", () => {
     expect(sheet?.getRow(2).values).toEqual([undefined, "MEME", SAMPLE_ROWS[0]?.title]);
   });
 
+  it("embeds captured evidence screenshots on a dedicated worksheet", async () => {
+    const buffer = await buildXlsxBuffer(SAMPLE_ROWS, [], [{
+      videoId: SAMPLE_ROWS[0]!.videoId,
+      title: SAMPLE_ROWS[0]!.title,
+      publishedAt: SAMPLE_ROWS[0]!.publishedAt,
+      buffer: Buffer.from("not-a-real-image"),
+      extension: "jpeg",
+    }]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(
+      buffer.buffer.slice(
+        buffer.byteOffset,
+        buffer.byteOffset + buffer.byteLength,
+      ) as ArrayBuffer,
+    );
+    const sheet = workbook.getWorksheet("Evidence Screenshots");
+    expect(sheet?.getRow(1).values).toEqual([
+      undefined,
+      "Video ID",
+      "Title",
+      "Date Uploaded",
+      "Screenshot",
+    ]);
+    expect(sheet?.getImages()).toHaveLength(1);
+  });
+
   it("builds UTF-8 BOM CSV with escaped quotes and Devanagari text", () => {
     const csv = buildCsvString(SAMPLE_ROWS);
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv).toContain("Original URL");
     expect(csv).toContain("https://www.youtube.com/shorts/abc123xyz");
     expect(csv).toContain('"आचार्य प्रशान्त - Acharya Prashant Meme ""Test"""');
+    expect(csv).toContain("Views");
+    expect(csv).toContain("12345");
+    expect(csv).toContain("234");
+    expect(csv).toContain("IN");
+    expect(csv).toContain("Date Uploaded");
     expect(csv).toContain("MEME");
     expect(csv).toContain("AI Detection");
     expect(csv).toContain("Decision Maker");
@@ -166,6 +205,9 @@ describe("intelligence export formatter", () => {
     expect(sheet).toBeDefined();
     expect(sheet?.rowCount).toBe(2);
     expect(sheet?.getRow(2).getCell(2).value).toBe("MEME");
+    expect(sheet?.getRow(1).values).toContain("Views");
+    expect(sheet?.getRow(1).values).toContain("Comments");
+    expect(sheet?.getRow(1).values).toContain("Channel Country");
   });
 
   it("identifies official Acharya Prashant channels while excluding third-party channels", () => {
@@ -213,8 +255,9 @@ describe("intelligence export formatter", () => {
           channel_id: "UC_THIRD_PARTY",
           channel_name: "CritiqueChannel",
           raw_metadata: {
-            statistics: { viewCount: "15200" },
+            statistics: { viewCount: "15200", commentCount: "88" },
             channelHandle: "@critique",
+            channelCountry: "IN",
             channelStatistics: { subscriberCount: "42000" },
           },
         },
@@ -234,10 +277,11 @@ describe("intelligence export formatter", () => {
           manipulation_type: "caption_meme_edit",
           manipulation_evidence: [],
           model_provider: "sarvam-105b",
-          model_name: "sarvam-105b-conversations",
+          model_name: "sarvam-105b",
           prompt_version: "v1.3",
           raw_output: {},
           embedding: null,
+          embedding_sarvam: null,
           created_at: "2026-12-06T04:00:00Z",
           updated_at: "2026-12-06T04:00:00Z",
         },
@@ -272,10 +316,13 @@ describe("intelligence export formatter", () => {
       },
     ];
 
-    const datasets = buildOrmTrackerDatasets(items);
+    const datasets = buildOrmTrackerDatasets(items, INITIAL_TARGET_SLUG);
     expect(datasets.overallReport).toHaveLength(1);
     expect(datasets.overallReport[0]?.channelName).toBe("@critique");
     expect(datasets.overallReport[0]?.views).toBe(15200);
+    expect(datasets.overallReport[0]?.comments).toBe(88);
+    expect(datasets.overallReport[0]?.dateUploaded).toBe("2026-12-01T10:00:00Z");
+    expect(datasets.overallReport[0]?.channelCountry).toBe("IN");
     expect(datasets.overallReport[0]?.followers).toBe(42000);
     expect(datasets.overallReport[0]?.aiDetection).toBe(
       "Likely AI — Caption / meme edit",
@@ -285,7 +332,21 @@ describe("intelligence export formatter", () => {
     expect(datasets.repeatChannels).toHaveLength(1);
     expect(datasets.officialChannels.length).toBeGreaterThan(20);
 
-    const ormBuffer = await buildOrmTrackerXlsxBuffer(items);
+    const genericDatasets = buildOrmTrackerDatasets(items, "baba-ramdev");
+    expect(genericDatasets.scanning).toHaveLength(2);
+    expect(genericDatasets.officialChannels).toHaveLength(0);
+
+    const ormBuffer = await buildOrmTrackerXlsxBuffer(
+      items,
+      [{
+        videoId: "v-adverse",
+        title: "Acharya Prashant Roast",
+        publishedAt: "2026-12-01T10:00:00Z",
+        buffer: Buffer.from("not-a-real-image"),
+        extension: "jpeg",
+      }],
+      INITIAL_TARGET_SLUG,
+    );
     const wbOrm = new ExcelJS.Workbook();
     await wbOrm.xlsx.load(
       ormBuffer.buffer.slice(
@@ -300,6 +361,106 @@ describe("intelligence export formatter", () => {
     expect(wbOrm.getWorksheet("360 Scan")?.rowCount).toBe(3);
     expect(wbOrm.getWorksheet("Repeat Channels")?.rowCount).toBe(2);
     expect(wbOrm.getWorksheet("Official Channel")?.rowCount).toBeGreaterThan(20);
+    const overallSheet = wbOrm.getWorksheet("Overall Report");
+    expect(overallSheet?.getRow(1).values).toContain("Platform Comments");
+    expect(overallSheet?.getRow(1).values).toContain("Date Uploaded");
+    expect(overallSheet?.getRow(2).getCell(7).value).toBe("2026-12-01T10:00:00Z");
+    expect(overallSheet?.getRow(2).getCell(8).value).toBe(88);
+    expect(overallSheet?.getRow(2).getCell(9).value).toBe("IN");
+    expect(overallSheet?.getRow(2).getCell(14).value).toBe(
+      "Attached - see Evidence Screenshots",
+    );
+    expect(wbOrm.getWorksheet("Evidence Screenshots")?.getImages()).toHaveLength(1);
   });
 });
 
+
+describe("loadEvidenceScreenshotAttachments", () => {
+  type EvidenceFileRow = Database["public"]["Tables"]["evidence_file"]["Row"];
+  type VideoRow = Database["public"]["Tables"]["discovered_videos"]["Row"];
+
+  const baseRow = SAMPLE_ROWS[0] as ExportIntelligenceRow;
+  const videoId = baseRow.videoId;
+  const file = {
+    file_name: "screenshot.png",
+    storage_bucket: "video-artifacts",
+    storage_path: "packs/pack-1/screenshot.png",
+    mime_type: "image/png",
+  } as EvidenceFileRow;
+  const video = {
+    id: videoId,
+    title: baseRow.title,
+    published_at: baseRow.publishedAt,
+  } as VideoRow;
+
+  function makeRow(): ExportIntelligenceRow {
+    return { ...baseRow, screenshotStatus: "Included in evidence pack" };
+  }
+
+  function fakeSupabase(
+    download: () => Promise<{ data: Blob | null; error: { message: string } | null }>,
+  ): SupabaseClient<Database> {
+    return {
+      storage: { from: () => ({ download }) },
+    } as unknown as SupabaseClient<Database>;
+  }
+
+  it("attaches a downloaded screenshot and marks the row", async () => {
+    const row = makeRow();
+    const supabase = fakeSupabase(async () => ({
+      data: new Blob([Buffer.from("png-bytes")], { type: "image/png" }),
+      error: null,
+    }));
+
+    const screenshots = await loadEvidenceScreenshotAttachments({
+      supabase,
+      rows: [row],
+      screenshotFileByVideoId: new Map([[videoId, file]]),
+      videoById: new Map([[videoId, video]]),
+    });
+
+    expect(screenshots).toHaveLength(1);
+    expect(screenshots[0]?.extension).toBe("png");
+    expect(row.screenshotStatus).toBe("Attached to Evidence Screenshots sheet");
+  });
+
+  it("warns and continues when the screenshot download fails", async () => {
+    const row = makeRow();
+    const supabase = fakeSupabase(async () => ({
+      data: null,
+      error: { message: "object not found" },
+    }));
+
+    const screenshots = await loadEvidenceScreenshotAttachments({
+      supabase,
+      rows: [row],
+      screenshotFileByVideoId: new Map([[videoId, file]]),
+      videoById: new Map([[videoId, video]]),
+    });
+
+    expect(screenshots).toHaveLength(0);
+    expect(row.screenshotStatus).toBe("Screenshot download failed");
+  });
+
+  it("marks unsupported screenshot formats without downloading", async () => {
+    const row = makeRow();
+    let downloadCalled = false;
+    const supabase = fakeSupabase(async () => {
+      downloadCalled = true;
+      return { data: null, error: null };
+    });
+
+    const screenshots = await loadEvidenceScreenshotAttachments({
+      supabase,
+      rows: [row],
+      screenshotFileByVideoId: new Map([
+        [videoId, { ...file, mime_type: "image/webp" } as EvidenceFileRow],
+      ]),
+      videoById: new Map([[videoId, video]]),
+    });
+
+    expect(screenshots).toHaveLength(0);
+    expect(downloadCalled).toBe(false);
+    expect(row.screenshotStatus).toBe("Screenshot format unsupported");
+  });
+});

@@ -57,11 +57,12 @@ function makeAnalysis(
     ai_likelihood: null,
     manipulation_type: null,
     manipulation_evidence: null,
-    model_provider: "gemini-classifier",
-    model_name: "gemini-2.0-flash",
+    model_provider: "sarvam-indus",
+    model_name: "sarvam-105b",
     prompt_version: "v1.1",
     raw_output: {},
     embedding: null,
+    embedding_sarvam: null,
     created_at: "2026-12-06T01:00:00Z",
     updated_at: "2026-12-06T01:00:00Z",
     ...overrides,
@@ -184,8 +185,22 @@ describe("24/7 monitoring & export hardening (Batch A)", () => {
                   publishedAt: "2026-12-06T04:00:00Z",
                 },
                 contentDetails: { duration: "PT35S" },
+                statistics: { viewCount: "1200", commentCount: "34" },
               },
             ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/youtube/v3/channels")) {
+        return new Response(
+          JSON.stringify({
+            items: [{
+              id: "ch-1",
+              snippet: { customUrl: "@test-channel", country: "IN" },
+              statistics: { subscriberCount: "500" },
+            }],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -215,6 +230,10 @@ describe("24/7 monitoring & export hardening (Batch A)", () => {
       expect(result.quotaUnitsUsed).toBe(202);
       expect(calls[0]).toContain("order=date");
       expect(calls[2]).toContain("pageToken=PAGE_2");
+      expect(result.candidates[0]?.rawMetadata).toMatchObject({
+        statistics: { viewCount: "1200", commentCount: "34" },
+        channelCountry: "IN",
+      });
     } finally {
       if (prevKey === undefined) {
         delete process.env.YOUTUBE_DATA_API_KEY;

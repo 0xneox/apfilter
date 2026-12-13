@@ -96,7 +96,7 @@ export async function getActiveTargetWorkspace(): Promise<TargetWorkspaceState> 
           configured: true,
           target: null,
           queries: [],
-          error: "No target profile found in database. Run Supabase migrations to seed Ajay Prashant.",
+          error: "No target profile found in the database. Apply the Supabase migrations to seed the initial target.",
         };
       }
 

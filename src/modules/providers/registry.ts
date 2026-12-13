@@ -1,6 +1,4 @@
 import { ProviderNotImplementedError } from "@/lib/errors";
-import { GeminiClassificationProvider } from "@/modules/classification/gemini-classifier";
-import { OpenAIClassificationProvider } from "@/modules/classification/openai-classifier";
 import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import { FacebookDiscoveryProvider } from "@/modules/discovery/facebook";
 import { InstagramDiscoveryProvider } from "@/modules/discovery/instagram";
@@ -12,10 +10,8 @@ import type { MediaExtractionProvider } from "@/modules/providers/extraction";
 import type { TranscriptionProvider } from "@/modules/providers/transcription";
 import type { ProviderHealth, SourcePlatform } from "@/modules/providers/types";
 import type { VisionProvider } from "@/modules/providers/vision";
-import { OpenAIWhisperTranscriptionProvider } from "@/modules/transcription/openai-whisper";
 import { SarvamTranscriptionProvider } from "@/modules/transcription/sarvam-stt";
-import { GeminiVisionProvider } from "@/modules/vision/gemini-vision";
-import { OpenAIVisionProvider } from "@/modules/vision/openai-vision";
+import { SarvamVisionProvider } from "@/modules/vision/sarvam-vision";
 
 export type ProviderCapability =
   | "discovery"
@@ -168,11 +164,7 @@ export function createDefaultProviderRegistry(): ProviderRegistry {
     .registerDiscovery(new FacebookDiscoveryProvider())
     .registerExtraction(new FfmpegMediaExtractionProvider(), true)
     .registerTranscription(new SarvamTranscriptionProvider(), true)
-    .registerTranscription(new OpenAIWhisperTranscriptionProvider(), false)
-    .registerVision(new OpenAIVisionProvider(), true)
-    .registerVision(new GeminiVisionProvider(), false)
-    .registerClassification(new SarvamClassificationProvider(), true)
-    .registerClassification(new OpenAIClassificationProvider(), false)
-    .registerClassification(new GeminiClassificationProvider(), false);
+    .registerVision(new SarvamVisionProvider(), true)
+    .registerClassification(new SarvamClassificationProvider(), true);
 }
 

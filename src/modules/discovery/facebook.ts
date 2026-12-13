@@ -5,7 +5,6 @@ import { parseVideoUrl } from "@/modules/dedup/url";
 import type {
   DiscoveredVideoCandidate,
   DiscoveryProvider,
-  DiscoverySearchRequest,
   DiscoverySearchResult,
 } from "@/modules/providers/discovery";
 import type { ProviderHealth } from "@/modules/providers/types";
@@ -42,7 +41,7 @@ export class FacebookDiscoveryProvider implements DiscoveryProvider {
     };
   }
 
-  async searchVideos(_request: DiscoverySearchRequest): Promise<DiscoverySearchResult> {
+  async searchVideos(): Promise<DiscoverySearchResult> {
     throw new AppError(
       "Facebook does not expose a public keyword search API; submit specific Facebook video URLs for intake instead.",
       { code: "PLATFORM_SEARCH_UNSUPPORTED", statusCode: 400 },

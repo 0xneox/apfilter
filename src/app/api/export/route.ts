@@ -2,16 +2,22 @@ import { NextResponse } from "next/server";
 import { getEnvironmentStatus } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import type { Database } from "@/lib/supabase/types";
 import {
   SeverityTierValues,
   type SeverityFilter,
 } from "@/modules/classification/severity";
 import {
   mapToExportRows,
+  type EnrichedDiscoveryItem,
   queryFilteredDiscoveries,
 } from "@/modules/discovery/queries";
 import { buildCsvString, buildXlsxBuffer } from "@/modules/export/formatter";
-import { buildOrmTrackerXlsxBuffer } from "@/modules/export/orm-tracker";
+import {
+  buildOrmTrackerDatasets,
+  buildOrmTrackerXlsxBuffer,
+} from "@/modules/export/orm-tracker";
+import type { ExportScreenshotAttachment } from "@/modules/export/formatter";
 import { refreshVideoStats } from "@/modules/stats/refresh";
 import {
   ContentCategorySchema,
@@ -19,6 +25,109 @@ import {
 } from "@/modules/providers/types";
 
 const logger = createLogger("api-export");
+type ScreenshotAsset = Pick<
+  Database["public"]["Tables"]["video_assets"]["Row"],
+  "video_id" | "asset_type" | "storage_bucket" | "storage_path" | "mime_type" | "timestamp_ms"
+>;
+
+async function loadReportScreenshots(
+  supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>,
+  items: EnrichedDiscoveryItem[],
+): Promise<ExportScreenshotAttachment[]> {
+  if (items.length === 0) return [];
+
+  const screenshotAssets: ScreenshotAsset[] = [];
+  const videoIds = items.map((item) => item.video.id);
+  for (let start = 0; start < videoIds.length; start += 200) {
+    const { data, error } = await supabase
+      .from("video_assets")
+      .select("video_id,asset_type,storage_bucket,storage_path,mime_type,timestamp_ms")
+      .in("video_id", videoIds.slice(start, start + 200))
+      .in("asset_type", ["frame", "thumbnail"])
+      .order("timestamp_ms", { ascending: true });
+    if (error) throw new Error(error.message);
+    screenshotAssets.push(...(data ?? []));
+  }
+
+  const assetByVideoId = new Map<string, ScreenshotAsset>();
+  for (const asset of screenshotAssets) {
+    const current = assetByVideoId.get(asset.video_id);
+    if (!current || (current.asset_type !== "frame" && asset.asset_type === "frame")) {
+      assetByVideoId.set(asset.video_id, asset);
+    }
+  }
+
+  const screenshots: ExportScreenshotAttachment[] = [];
+  for (const item of items) {
+    const asset = assetByVideoId.get(item.video.id);
+    let screenshotBuffer: Buffer | null = null;
+    let mimeType = asset?.mime_type ?? "";
+    if (asset) {
+      const { data: blob, error } = await supabase.storage
+        .from(asset.storage_bucket)
+        .download(asset.storage_path);
+      if (error || !blob) {
+        logger.warn("Could not load report screenshot from storage", {
+          videoId: item.video.id,
+          error: error?.message ?? "file not found",
+        });
+      } else {
+        screenshotBuffer = Buffer.from(await blob.arrayBuffer());
+      }
+    }
+
+    const normalizedMimeType = mimeType.toLowerCase();
+    if (
+      screenshotBuffer &&
+      !normalizedMimeType.includes("png") &&
+      !normalizedMimeType.includes("jpeg") &&
+      !normalizedMimeType.includes("jpg")
+    ) {
+      screenshotBuffer = null;
+    }
+
+    if (!screenshotBuffer && item.video.platform === "youtube") {
+      try {
+        const response = await fetch(
+          `https://i.ytimg.com/vi/${encodeURIComponent(item.video.platform_video_id)}/hqdefault.jpg`,
+          { cache: "no-store", signal: AbortSignal.timeout(10_000) },
+        );
+        if (response.ok && response.headers.get("content-type")?.startsWith("image/")) {
+          screenshotBuffer = Buffer.from(await response.arrayBuffer());
+          mimeType = response.headers.get("content-type") ?? "image/jpeg";
+        }
+      } catch (error) {
+        logger.warn("Could not load YouTube thumbnail for report screenshot", {
+          videoId: item.video.id,
+          error: error instanceof Error ? error.message : "unknown",
+        });
+      }
+    }
+
+    if (!screenshotBuffer) continue;
+    const finalMimeType = mimeType.toLowerCase();
+    const extension = finalMimeType.includes("png")
+      ? "png"
+      : finalMimeType.includes("jpeg") || finalMimeType.includes("jpg")
+        ? "jpeg"
+        : null;
+    if (!extension) {
+      logger.warn("Skipping report screenshot with unsupported image format", {
+        videoId: item.video.id,
+        mimeType,
+      });
+      continue;
+    }
+    screenshots.push({
+      videoId: item.video.id,
+      title: item.video.title,
+      publishedAt: item.video.published_at ?? "",
+      buffer: screenshotBuffer,
+      extension,
+    });
+  }
+  return screenshots;
+}
 
 export async function GET(request: Request) {
   try {
@@ -104,7 +213,31 @@ export async function GET(request: Request) {
       if (ormError) {
         return NextResponse.json({ error: ormError }, { status: 500 });
       }
-      const buffer = await buildOrmTrackerXlsxBuffer(ormItems);
+      let targetSlug: string | undefined;
+      const targetIds = new Set(ormItems.map((item) => item.video.target_id));
+      const targetId = targetIds.size === 1 ? targetIds.values().next().value : undefined;
+      if (targetId) {
+        const { data: target, error: targetError } = await supabase
+          .from("targets")
+          .select("slug")
+          .eq("id", targetId)
+          .maybeSingle();
+        if (targetError) {
+          return NextResponse.json({ error: targetError.message }, { status: 500 });
+        }
+        targetSlug = target?.slug;
+      }
+      const ormData = buildOrmTrackerDatasets(ormItems, targetSlug);
+      const screenshotUrls = new Set([
+        ...ormData.overallReport.map((row) => row.link),
+        ...ormData.pafSubmission.map((row) => row.link),
+      ]);
+      const screenshotItems = ormItems.filter((item) =>
+        screenshotUrls.has(item.video.canonical_url),
+      );
+      const screenshots = await loadReportScreenshots(supabase, screenshotItems);
+
+      const buffer = await buildOrmTrackerXlsxBuffer(ormItems, screenshots, targetSlug);
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
@@ -134,7 +267,15 @@ export async function GET(request: Request) {
     const rows = mapToExportRows(items);
 
     if (format === "xlsx") {
-      const buffer = await buildXlsxBuffer(rows);
+      const screenshots = await loadReportScreenshots(supabase, items);
+      const screenshotIds = new Set(screenshots.map((screenshot) => screenshot.videoId));
+      const rowsWithScreenshotStatus = rows.map((row) => ({
+        ...row,
+        screenshotStatus: screenshotIds.has(row.videoId)
+          ? "Attached to Evidence Screenshots sheet"
+          : "No screenshot captured",
+      }));
+      const buffer = await buildXlsxBuffer(rowsWithScreenshotStatus, [], screenshots);
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {

@@ -13,7 +13,8 @@ import {
   formatAiDetectionLabel,
   type ExportIntelligenceRow,
 } from "@/modules/export/formatter";
-import { isOfficialChannel } from "@/modules/targets/official-channels";
+import { INITIAL_TARGET_SLUG } from "@/modules/targets/defaults";
+import { isOfficialChannelForTarget } from "@/modules/targets/official-channels";
 
 import type { ContentCategory, SourcePlatform } from "@/modules/providers/types";
 
@@ -63,6 +64,19 @@ function formatTimestampMs(ms: number | null): string {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+function metadataRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function metadataCount(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export function filterAndEnrichDiscoveries(options: {
   videos: VideoRow[];
   analyses: AnalysisRow[];
@@ -70,6 +84,7 @@ export function filterAndEnrichDiscoveries(options: {
   claims: ClaimRow[];
   reviews: ReviewRow[];
   filters: DiscoveryFilterOptions;
+  officialChannelTargetIds?: ReadonlySet<string>;
 }): EnrichedDiscoveryItem[] {
   const latestAnalysisByVideo = new Map<string, AnalysisRow>();
   for (const row of options.analyses) {
@@ -116,13 +131,16 @@ export function filterAndEnrichDiscoveries(options: {
       continue;
     }
 
-    if (options.filters.excludeOfficial) {
+    if (
+      options.filters.excludeOfficial &&
+      options.officialChannelTargetIds?.has(video.target_id)
+    ) {
       const rawMeta =
         video.raw_metadata && typeof video.raw_metadata === "object"
           ? (video.raw_metadata as { channelHandle?: string | null })
           : null;
       if (
-        isOfficialChannel({
+        isOfficialChannelForTarget(INITIAL_TARGET_SLUG, {
           channelId: video.channel_id,
           channelName: video.channel_name,
           channelHandle: rawMeta?.channelHandle ?? null,
@@ -377,6 +395,19 @@ export async function queryFilteredDiscoveries(
     return { items: [], error: null };
   }
 
+  const officialChannelTargetIds = new Set<string>();
+  if (options.excludeOfficial) {
+    const targetIds = Array.from(new Set(videos.map((video) => video.target_id)));
+    const { data: targets, error: targetError } = await supabase
+      .from("targets")
+      .select("id, slug")
+      .in("id", targetIds);
+    if (targetError) return { items: [], error: targetError.message };
+    for (const target of targets ?? []) {
+      if (target.slug === INITIAL_TARGET_SLUG) officialChannelTargetIds.add(target.id);
+    }
+  }
+
   const videoIds = videos.map((v) => v.id);
 
   const [analyses, evidence, claims, reviews] = await Promise.all([
@@ -417,6 +448,7 @@ export async function queryFilteredDiscoveries(
     claims,
     reviews,
     filters: options,
+    officialChannelTargetIds,
   });
 
   return { items, error: null };
@@ -446,6 +478,8 @@ export function mapToExportRows(
         .map((c) => `[${c.verification_status}] ${c.claim_text}`)
         .join(" | ");
 
+      const metadata = metadataRecord(video.raw_metadata);
+      const statistics = metadataRecord(metadata?.statistics);
       return {
         videoId: video.id,
         platform: video.platform,
@@ -457,6 +491,12 @@ export function mapToExportRows(
         ingestionStatus: video.ingestion_status,
         liveStatus: video.live_status,
         publishedAt: video.published_at ?? "",
+        views: video.platform === "youtube" ? metadataCount(statistics?.viewCount) : null,
+        comments: video.platform === "youtube" ? metadataCount(statistics?.commentCount) : null,
+        channelCountry:
+          video.platform === "youtube" && typeof metadata?.channelCountry === "string"
+            ? metadata.channelCountry
+            : "",
         discoveredAt: video.discovered_at,
         matchConfidence: null,
         isAboutTarget: latestAnalysis ? latestAnalysis.is_about_target : null,
@@ -472,6 +512,7 @@ export function mapToExportRows(
         decisionAt: latestReview?.created_at ?? "",
         accountLink: buildAccountLink(video),
         evidencePackLink: "",
+        screenshotStatus: "Not available in discovery view",
         evidenceHashes: "",
         latestReviewDecision: latestReview
           ? latestReview.override_category

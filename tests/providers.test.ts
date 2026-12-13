@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderNotImplementedError } from "@/lib/errors";
+import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
 import {
   createProviderRegistry,
   StructuredClassificationOutputSchema,
@@ -7,6 +8,11 @@ import {
 } from "@/modules/providers";
 
 describe("provider registry and contracts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it("throws ProviderNotImplementedError instead of mocking unconfigured capabilities", () => {
     const registry = createProviderRegistry();
 
@@ -155,6 +161,101 @@ describe("provider registry and contracts", () => {
     expect(parsed.isAiGenerated).toBe(true);
     expect(parsed.aiLikelihood).toBe("confirmed");
     expect(parsed.manipulationType).toBe("caption_meme_edit");
+  });
+
+  it("generates 768-dimensional embeddings through Sarvam only", async () => {
+    const previousKey = process.env.SARVAM_API_KEY;
+    process.env.SARVAM_API_KEY = "test-sarvam-key";
+    const fetchMock = vi.fn<
+      (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    >(async () => new Response(JSON.stringify({
+      data: [{ embedding: Array.from({ length: 768 }, () => 0.1) }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const result = await new SarvamClassificationProvider().generateEmbedding(
+        "title: test | text: test",
+      );
+      expect(result.provider).toBe("sarvam-indus");
+      expect(result.modelName).toBe("embeddinggemma-2");
+      expect(result.dimensions).toBe(768);
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        "https://api.sarvam.ai/v2/embeddings",
+      );
+      expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+        headers: { "api-subscription-key": "test-sarvam-key" },
+      });
+    } finally {
+      if (previousKey === undefined) {
+        delete process.env.SARVAM_API_KEY;
+      } else {
+        process.env.SARVAM_API_KEY = previousKey;
+      }
+    }
+  });
+
+  it("requests structured JSON and leaves Sarvam enough completion budget for classification", async () => {
+    const previousKey = process.env.SARVAM_API_KEY;
+    process.env.SARVAM_API_KEY = "test-sarvam-key";
+    const fetchMock = vi.fn<
+      (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    >(async () => new Response(JSON.stringify({
+      choices: [{
+        finish_reason: "stop",
+        message: {
+          content: JSON.stringify({
+            isAboutTarget: true,
+            identityConfidence: 0.9,
+            category: "NEUTRAL",
+            categoryConfidence: 0.9,
+            summary: "Informational discussion.",
+            reasoning: "The video discusses the target without an adverse stance.",
+          }),
+        },
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await new SarvamClassificationProvider().classifyVideoContext({
+        videoId: "video-1",
+        canonicalUrl: "https://example.test/video",
+        title: "Baba Ramdev discusses health",
+        description: "",
+        channelName: "News",
+        transcriptText: "",
+        transcriptSegments: [],
+        ocrTextEntries: [],
+        visualSummary: "",
+        visionFindings: [],
+        target: {
+          id: "search-1",
+          slug: "search-1",
+          primaryName: "Baba Ramdev",
+          aliases: [],
+          officialAccounts: [],
+          contextKeywords: [],
+          exclusionKeywords: [],
+          disambiguationNotes: "",
+        },
+      });
+
+      const requestBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+        max_tokens: number;
+        reasoning_effort: string;
+        response_format: { type: string };
+      };
+      expect(requestBody.max_tokens).toBeGreaterThanOrEqual(4096);
+      expect(requestBody.reasoning_effort).toBe("medium");
+      expect(requestBody.response_format).toEqual({ type: "json_object" });
+    } finally {
+      if (previousKey === undefined) {
+        delete process.env.SARVAM_API_KEY;
+      } else {
+        process.env.SARVAM_API_KEY = previousKey;
+      }
+    }
   });
 });
 

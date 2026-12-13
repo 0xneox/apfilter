@@ -162,6 +162,21 @@ export async function getSearch(
   return data;
 }
 
+export async function getSearchByClientAndName(
+  supabase: SupabaseClient<Database>,
+  clientId: string,
+  name: string,
+): Promise<Pick<SearchRow, "id" | "name"> | null> {
+  const { data, error } = await supabase
+    .from("search")
+    .select("id, name")
+    .eq("client_id", clientId)
+    .eq("name", name)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
 export async function updateSearch(
   supabase: SupabaseClient<Database>,
   id: string,
