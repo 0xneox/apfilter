@@ -3,13 +3,21 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Bot,
   CheckCircle2,
+  Coins,
+  CreditCard,
   PauseCircle,
   PlusCircle,
   Radio,
+  Search,
+  Sparkles,
   Users,
 } from "lucide-react";
+import { getApiActor, isAdmin } from "@/lib/api/guard";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { listAgents } from "@/modules/agents/service";
+import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
 import {
   loadConnectorHealth,
   type ConnectorHealthSummary,
@@ -92,6 +100,163 @@ function PlatformCard({ health }: { health: ConnectorHealthSummary }) {
 }
 
 export default async function DashboardPage() {
+  const actor = await getApiActor();
+  if (actor && !isAdmin(actor) && actor.primaryClientId) {
+    const [entitlements, agents, recentRes] = await Promise.all([
+      getWorkspaceEntitlements(actor.supabase, actor.primaryClientId),
+      listAgents(actor.supabase, actor.primaryClientId),
+      actor.supabase
+        .from("discovered_videos")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", actor.primaryClientId),
+    ]);
+
+    return (
+      <div className="space-y-8">
+        <div className="flex flex-col justify-between gap-4 border-b border-slate-800 pb-6 sm:flex-row sm:items-end">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wider text-sky-400">
+              Workspace Overview
+            </p>
+            <h1 className="mt-1 text-2xl font-semibold text-white">
+              Monitoring & Plan Status
+            </h1>
+            <p className="mt-1 text-sm text-slate-400">
+              Track your token and query allowance, automated single/multi-name agents, and
+              discovered content.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {!entitlements.subscriptionActive && (
+              <Link
+                href="/console/billing"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Subscribe $15/mo
+              </Link>
+            )}
+            <Link
+              href="/console/agents"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:border-slate-600"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Manage Agents
+            </Link>
+          </div>
+        </div>
+
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Current Plan</span>
+              <CreditCard className="h-4 w-4 text-sky-400" />
+            </div>
+            <div className="mt-2 text-lg font-semibold text-white">
+              {entitlements.plan.name}
+            </div>
+            <Link
+              href="/console/billing"
+              className="mt-2 inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300"
+            >
+              {entitlements.subscriptionActive ? "Manage subscription" : "Upgrade for $15/mo"}
+              <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Token Balance</span>
+              <Coins className="h-4 w-4 text-amber-400" />
+            </div>
+            <div className="mt-2 text-lg font-semibold text-white">
+              {entitlements.tokenBalance.toLocaleString()}
+              <span className="ml-1 text-xs font-normal text-slate-400">
+                / {entitlements.monthlyTokenAllowance.toLocaleString()}
+              </span>
+            </div>
+            <div className="mt-2 text-[11px] text-slate-400">
+              Used: {entitlements.tokensUsedThisPeriod.toLocaleString()}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Query Allowance</span>
+              <Search className="h-4 w-4 text-emerald-400" />
+            </div>
+            <div className="mt-2 text-lg font-semibold text-white">
+              {entitlements.queryBalance.toLocaleString()}
+              <span className="ml-1 text-xs font-normal text-slate-400">
+                / {entitlements.monthlyQueryAllowance.toLocaleString()}
+              </span>
+            </div>
+            <div className="mt-2 text-[11px] text-slate-400">
+              Used: {entitlements.queriesUsedThisPeriod.toLocaleString()}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Auto-Running Agents</span>
+              <Bot className="h-4 w-4 text-sky-400" />
+            </div>
+            <div className="mt-2 text-lg font-semibold text-white">
+              {entitlements.activeAgentCount}
+              <span className="ml-1 text-xs font-normal text-slate-400">
+                / {entitlements.plan.maxActiveAgents} active
+              </span>
+            </div>
+            <div className="mt-2 text-[11px] text-slate-400">
+              Total discoveries: {recentRes.count ?? 0}
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60">
+          <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+            <h2 className="text-sm font-semibold text-white">Your Monitoring Agents</h2>
+            <Link
+              href="/console/agents"
+              className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 hover:text-sky-300"
+            >
+              Open Agents
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+          {agents.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No agents yet. Create a single-name or multi-name monitoring agent from the Agents
+              tab.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/70">
+              {agents.slice(0, 5).map((agent) => (
+                <div
+                  key={agent.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs"
+                >
+                  <div>
+                    <div className="font-medium text-white">{agent.name}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      Names: {agent.monitoredNames.join(", ")} · Schedule: {agent.schedule}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-[10px] capitalize text-slate-300">
+                      {agent.status}
+                    </span>
+                    <span className="text-slate-400">{agent.totalDiscovered} discoveries</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
   const supabase = await createServerSupabaseClient();
   const since = new Date(
     Date.now() - NEW_MATCH_WINDOW_DAYS * 24 * 60 * 60 * 1000,

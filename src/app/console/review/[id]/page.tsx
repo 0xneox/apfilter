@@ -5,6 +5,7 @@ import { MatchComments } from "@/components/console/MatchComments";
 import { ReviewDecisionPanel } from "@/components/console/ReviewDecisionPanel";
 import { SuggestedExclusionsPanel } from "@/components/console/SuggestedExclusionsPanel";
 import { EvidencePacksPanel } from "@/components/console/EvidencePacksPanel";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { Json, SignalType } from "@/lib/supabase/types";
 import { accountKeyFor, getMatchDetail } from "@/modules/review/service";
@@ -71,13 +72,8 @@ export default async function MatchDetailPage({ params }: { params: Promise<{ id
   const evidenceResult = await listEvidencePacks(supabase, id);
 
   const { match, video, search, signals, decisions, comments, suggestedExclusions } = detail;
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  const { data: profile } = user
-    ? await supabase.from("app_users").select("role").eq("id", user.id).maybeSingle()
-    : { data: null };
-  const canApply = profile?.role === "admin";
+  const actor = await getApiActor();
+  const canApply = actor ? await canManageClient(actor, match.client_id) : false;
 
   const thumbnail = extractThumbnail(video.raw_metadata);
   const accountKey = accountKeyFor(video);

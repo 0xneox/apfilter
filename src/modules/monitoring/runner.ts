@@ -13,6 +13,11 @@ import {
   runDiscoveryScan,
   type ScanExecutionSummary,
 } from "@/modules/discovery/service";
+import {
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
+import { TOKEN_COSTS } from "@/modules/billing/pricing";
 import { buildCsvString } from "@/modules/export/formatter";
 import {
   syncOrmTrackerToGoogleDrive,
@@ -414,7 +419,38 @@ async function executeMonitoringCycle(options?: {
       if (scanRunsError) throw new Error(scanRunsError.message);
 
       const dueSearches = selectDueScheduledSearches(scheduledCandidates, scanRuns ?? []);
+      const billedWorkspace = await isBilledUserWorkspace(admin, target.client_id);
+      const entitlements = billedWorkspace && target.client_id
+        ? await getWorkspaceEntitlements(admin, target.client_id)
+        : null;
+
       for (const search of dueSearches) {
+        if (entitlements) {
+          if (!entitlements.subscriptionActive || !entitlements.plan.features.autoAgents) {
+            await admin
+              .from("search")
+              .update({
+                last_run_status: "skipped_subscription",
+                last_run_error: "Active Pro Monitor subscription required for auto-running agents.",
+              })
+              .eq("id", search.id);
+            continue;
+          }
+          if (
+            entitlements.queryBalance < TOKEN_COSTS.SCAN_QUERY_UNITS ||
+            entitlements.tokenBalance < TOKEN_COSTS.SCAN_QUERY_TOKENS
+          ) {
+            await admin
+              .from("search")
+              .update({
+                last_run_status: "skipped_insufficient_credits",
+                last_run_error: "Insufficient tokens or monthly queries remaining.",
+              })
+              .eq("id", search.id);
+            continue;
+          }
+        }
+
         for (const platformName of search.platforms) {
           const parsedPlatform = SourcePlatformSchema.safeParse(platformName);
           if (!parsedPlatform.success) {

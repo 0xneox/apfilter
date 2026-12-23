@@ -5,7 +5,7 @@ import type { Database } from "@/lib/supabase/types";
 
 // `/api/cron` routes authenticate via CRON_SECRET inside the handler, so they
 // must bypass the session-based gate here and be reachable by schedulers.
-const PUBLIC_PATHS = ["/login", "/api/health", "/api/cron"];
+const PUBLIC_PATHS = ["/login", "/signup", "/api/auth/signup", "/api/health", "/api/cron"];
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some(
@@ -73,7 +73,7 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (user && pathname === "/login") {
+  if (user && (pathname === "/login" || pathname === "/signup")) {
     const consoleUrl = request.nextUrl.clone();
     consoleUrl.pathname = "/console";
     return NextResponse.redirect(consoleUrl);

@@ -130,6 +130,18 @@ export default async function ConnectorsPage() {
   const actor = await getApiActor();
   const canManage = actor ? isAdmin(actor) : false;
 
+  if (!canManage) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center">
+        <h1 className="text-lg font-semibold text-white">Administrator access required</h1>
+        <p className="mt-2 text-xs text-slate-400">
+          Platform connector controls are restricted to system administrators. Manage your
+          monitoring agents and plan capabilities from the Agents and Billing tabs.
+        </p>
+      </div>
+    );
+  }
+
   let summaries: ConnectorHealthSummary[] = [];
   let error: string | null = null;
   if (actor) {

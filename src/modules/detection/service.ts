@@ -17,10 +17,21 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getEnvironmentStatus } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import type { Database, Json } from "@/lib/supabase/types";
 import { collectOfficialExclusions } from "@/modules/clients/service";
 import { classifyWithSarvam } from "@/modules/classification/classify";
+import { applyLowEvidenceGate } from "@/modules/classification/evidence-gate";
+import { applyStanceHarmGate } from "@/modules/classification/harm-gate";
+import { ADVERSE_CATEGORIES } from "@/modules/classification/prompts";
+import { SarvamClassificationProvider } from "@/modules/classification/sarvam-classifier";
+import {
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
+import { TOKEN_COSTS } from "@/modules/billing/pricing";
+import { consumeUsageCredits } from "@/modules/billing/tokens";
 import { roundTo3 } from "@/modules/detection/confidence";
 import { evaluateExclusions } from "@/modules/detection/exclusions";
 import { runFuzzyStage } from "@/modules/detection/fuzzy";
@@ -30,7 +41,7 @@ import { buildSignals, buildWhyMatched, scoreMatch } from "@/modules/detection/s
 import type { DetectionSignal, ScoredSignal, TextSource } from "@/modules/detection/types";
 import type { ClassificationResult } from "@/modules/providers/classification";
 import type { TranscriptSegment } from "@/modules/providers/transcription";
-import type { TargetContextInput } from "@/modules/providers/types";
+import type { ContentCategory, TargetContextInput } from "@/modules/providers/types";
 import { collectTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
 
 const logger = createLogger("detection-service");
@@ -107,7 +118,7 @@ export function buildSearchTargetContext(
   search: Pick<
     SearchRow,
     "id" | "name" | "keywords" | "approved_variants" | "exclusion_keywords"
-  >,
+  > & { metadata?: Json },
   target: Pick<
     TargetRow,
     | "id"
@@ -125,6 +136,13 @@ export function buildSearchTargetContext(
   const searchName = search.name.trim();
   const targetMatchesSearch =
     target?.primary_name.trim().toLocaleLowerCase() === searchName.toLocaleLowerCase();
+  const searchContextNotes =
+    search.metadata &&
+    typeof search.metadata === "object" &&
+    !Array.isArray(search.metadata) &&
+    typeof (search.metadata as Record<string, unknown>).contextNotes === "string"
+      ? ((search.metadata as Record<string, unknown>).contextNotes as string).trim()
+      : "";
   const approvedVariants = readApprovedVariants(search.approved_variants);
   const parsed = parseBooleanQuery(search.keywords ?? "");
   const queryTerms = parsed.ok && parsed.ast ? collectTerms(parsed.ast) : [];
@@ -155,8 +173,188 @@ export function buildSearchTargetContext(
       ...(search.exclusion_keywords ?? []),
       ...(targetMatchesSearch ? target?.exclusion_keywords ?? [] : []),
     ],
-    disambiguationNotes: targetMatchesSearch ? target?.disambiguation_notes ?? "" : "",
+    disambiguationNotes:
+      searchContextNotes ||
+      (targetMatchesSearch ? target?.disambiguation_notes ?? "" : ""),
   };
+}
+
+const ADVERSE_CATEGORY_SET = new Set<string>(ADVERSE_CATEGORIES);
+
+export interface ClassificationVerdict {
+  effectiveCategory: ContentCategory;
+  isAboutTarget: boolean;
+  shouldDropMatch: boolean;
+  dropRuleType: "sarvam_irrelevant_target" | "sarvam_non_adverse" | null;
+  explanation: string;
+}
+
+/**
+ * Pure Sarvam verdict evaluation after applying stance-harm and low-evidence
+ * guardrails. Unrelated videos (isAboutTarget=false) and normal/positive
+ * videos (NEUTRAL/POSITIVE or non-adversarial UNCERTAIN) must not create
+ * review queue matches for paying users.
+ */
+export function evaluateClassificationVerdict(
+  classification: ClassificationResult,
+  evidenceState: { hasTranscript: boolean; hasFrames: boolean },
+): ClassificationVerdict {
+  const { output } = classification;
+  const stanceGate = applyStanceHarmGate({
+    category: output.category,
+    targetStance: output.targetStance,
+  });
+  const lowEvidenceGate = applyLowEvidenceGate({
+    category: stanceGate.category,
+    hasTranscript: evidenceState.hasTranscript,
+    hasFrames: evidenceState.hasFrames,
+  });
+  const effectiveCategory = lowEvidenceGate.category;
+
+  if (!output.isAboutTarget) {
+    return {
+      effectiveCategory: "NEUTRAL",
+      isAboutTarget: false,
+      shouldDropMatch: true,
+      dropRuleType: "sarvam_irrelevant_target",
+      explanation: `Filtered by Sarvam AI: content is not about the monitored target (${output.summary}).`,
+    };
+  }
+
+  const isAdverse = ADVERSE_CATEGORY_SET.has(effectiveCategory);
+  const isSuspiciousUncertain =
+    effectiveCategory === "UNCERTAIN" && output.targetStance === "ADVERSARIAL";
+
+  if (!isAdverse && !isSuspiciousUncertain) {
+    return {
+      effectiveCategory,
+      isAboutTarget: true,
+      shouldDropMatch: true,
+      dropRuleType: "sarvam_non_adverse",
+      explanation: `Filtered by Sarvam AI: classified as ${effectiveCategory} (${output.targetStance}) with no adverse reputation risk.`,
+    };
+  }
+
+  return {
+    effectiveCategory,
+    isAboutTarget: true,
+    shouldDropMatch: false,
+    dropRuleType: null,
+    explanation: output.summary,
+  };
+}
+
+async function persistDetectionAnalysis(
+  supabase: SupabaseClient<Database>,
+  params: {
+    video: Database["public"]["Tables"]["discovered_videos"]["Row"];
+    classification: ClassificationResult;
+    effectiveCategory: ContentCategory;
+    isAboutTarget: boolean;
+    generateEmbedding: boolean;
+    visualSummary: string;
+    transcriptText: string;
+    ocrEntries: Array<{ timestampMs: number; text: string }>;
+  },
+): Promise<void> {
+  if (!params.video.target_id) return;
+
+  const { output } = params.classification;
+  let embeddingLiteral: string | null = null;
+  try {
+    if (params.generateEmbedding && getEnvironmentStatus().sarvamConfigured) {
+      const embeddingText = [
+        output.summary,
+        params.visualSummary,
+        params.ocrEntries.map((o) => o.text).join(" "),
+        params.transcriptText.slice(0, 2000),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      if (embeddingText) {
+        const provider = new SarvamClassificationProvider();
+        const embedding = await provider.generateEmbedding(
+          `title: ${params.video.title} | text: ${embeddingText}`,
+        );
+        if (embedding.vector.length === 768) {
+          embeddingLiteral = `[${embedding.vector.join(",")}]`;
+        }
+      }
+    }
+  } catch (embedError) {
+    logger.warn("Detection embedding generation skipped", {
+      contentItemId: params.video.id,
+      error: embedError instanceof Error ? embedError.message : "unknown",
+    });
+  }
+
+  const { data: analysisRow, error: analysisError } = await supabase
+    .from("analyses")
+    .insert({
+      video_id: params.video.id,
+      target_id: params.video.target_id,
+      is_about_target: params.isAboutTarget,
+      identity_confidence: output.identityConfidence,
+      identity_signals: output.identitySignals as unknown as Json,
+      category: effectiveCategoryOrFallback(params.effectiveCategory),
+      category_confidence: output.categoryConfidence,
+      summary: output.summary,
+      reasoning: output.reasoning,
+      is_ai_generated: output.isAiGenerated,
+      ai_likelihood: output.aiLikelihood,
+      manipulation_type: output.manipulationType,
+      manipulation_evidence: output.manipulationEvidence as unknown as Json,
+      model_provider: params.classification.provider,
+      model_name: params.classification.modelName,
+      prompt_version: params.classification.promptVersion,
+      raw_output: params.classification.rawOutput as Json,
+      embedding_sarvam: embeddingLiteral,
+    })
+    .select("id")
+    .single();
+
+  if (analysisError || !analysisRow) {
+    logger.warn("Failed to persist detection analysis row", {
+      contentItemId: params.video.id,
+      error: analysisError?.message ?? "unknown",
+    });
+    return;
+  }
+
+  if (output.claims.length > 0) {
+    await supabase.from("claims").insert(
+      output.claims.map((claim) => ({
+        analysis_id: analysisRow.id,
+        video_id: params.video.id,
+        target_id: params.video.target_id,
+        claim_text: claim.claimText,
+        verification_status: claim.verificationStatus,
+        supporting_evidence: claim.supportingEvidence,
+        contradicting_evidence: claim.contradictingEvidence,
+        unknowns: claim.unknowns,
+        confidence: claim.confidence,
+      })),
+    );
+  }
+
+  if (output.evidence.length > 0) {
+    await supabase.from("evidence").insert(
+      output.evidence.map((ev) => ({
+        analysis_id: analysisRow.id,
+        video_id: params.video.id,
+        evidence_type: ev.evidenceType,
+        excerpt: ev.excerpt,
+        timestamp_start_ms: ev.timestampStartMs,
+        timestamp_end_ms: ev.timestampEndMs,
+        source_url: ev.sourceUrl ?? params.video.canonical_url,
+        confidence: ev.confidence,
+      })),
+    );
+  }
+}
+
+function effectiveCategoryOrFallback(category: ContentCategory): ContentCategory {
+  return category;
 }
 
 /**
@@ -312,20 +510,90 @@ export async function runDetection(options: {
   let classification: ClassificationResult | null = null;
   let llmSignal: DetectionSignal | null = null;
   try {
-    classification = await classifyWithSarvam({
-      videoId: video.id,
-      canonicalUrl: video.canonical_url,
-      title: video.title,
-      description: video.description,
-      channelName: video.channel_name,
-      transcriptText,
-      transcriptSegments,
-      ocrTextEntries: ocrEntries,
-      visualSummary: "",
-      visionFindings: [],
-      target: buildSearchTargetContext(search, linkedTarget, linkedEntities),
-    });
-    llmSignal = buildLlmSignal({ classification, hasTranscript, hasFrames });
+    const billedWorkspace = await isBilledUserWorkspace(supabase, clientId);
+    let canClassify = true;
+    if (billedWorkspace) {
+      const entitlements = await getWorkspaceEntitlements(supabase, clientId);
+      if (!entitlements.subscriptionActive || !entitlements.plan.features.aiClassification) {
+        canClassify = false;
+      } else {
+        await consumeUsageCredits(supabase, {
+          clientId,
+          tokens: TOKEN_COSTS.AI_CLASSIFY_TOKENS,
+          queries: 0,
+          action: "ai.classify",
+          referenceType: "discovered_video",
+          referenceId: video.id,
+          metadata: { searchId },
+        });
+      }
+    }
+
+    if (canClassify) {
+      const visualSummary = ocrEntries.map((entry) => entry.text).join(" | ");
+      classification = await classifyWithSarvam({
+        videoId: video.id,
+        canonicalUrl: video.canonical_url,
+        title: video.title,
+        description: video.description,
+        channelName: video.channel_name,
+        transcriptText,
+        transcriptSegments,
+        ocrTextEntries: ocrEntries,
+        visualSummary,
+        visionFindings: [],
+        target: buildSearchTargetContext(search, linkedTarget, linkedEntities),
+      });
+
+      const verdict = evaluateClassificationVerdict(classification, {
+        hasTranscript,
+        hasFrames,
+      });
+
+      await persistDetectionAnalysis(supabase, {
+        video,
+        classification,
+        effectiveCategory: verdict.effectiveCategory,
+        isAboutTarget: verdict.isAboutTarget,
+        generateEmbedding: !verdict.shouldDropMatch,
+        visualSummary,
+        transcriptText,
+        ocrEntries,
+      });
+
+      if (verdict.shouldDropMatch && verdict.dropRuleType) {
+        await supabase.from("exclusion_event").insert({
+          client_id: clientId,
+          search_id: searchId,
+          content_item_id: video.id,
+          rule_type: verdict.dropRuleType,
+          rule_value: verdict.effectiveCategory,
+          detail: {
+            isAboutTarget: verdict.isAboutTarget,
+            targetStance: classification.output.targetStance,
+            summary: classification.output.summary,
+            reasoning: classification.output.reasoning,
+          } as Json,
+        });
+
+        logger.info("Candidate filtered out by Sarvam verdict gate", {
+          contentItemId: video.id,
+          searchId,
+          ruleType: verdict.dropRuleType,
+          category: verdict.effectiveCategory,
+        });
+
+        return {
+          outcome: "excluded",
+          contentItemId: video.id,
+          searchId,
+          exclusionsLogged: 1,
+          reason: verdict.explanation,
+        };
+      }
+
+      llmSignal = buildLlmSignal({ classification, hasTranscript, hasFrames });
+    }
   } catch (error) {
     logger.warn("LLM classification unavailable; scoring keyword/fuzzy signals only", {
       contentItemId: video.id,

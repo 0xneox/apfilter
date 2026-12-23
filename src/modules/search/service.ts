@@ -1,7 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AppError } from "@/lib/errors";
 import type { Database, Json } from "@/lib/supabase/types";
-import { collectTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
+import {
+  collectTerms,
+  parseBooleanQuery,
+  type BooleanQueryNode,
+} from "@/modules/search/boolean-query";
 import type { CreateSearchInput, UpdateSearchInput } from "@/modules/search/schema";
 import { generateVariants } from "@/modules/search/variants";
 
@@ -45,14 +49,82 @@ export function buildVariantPreview(
   return preview;
 }
 
+function collectPositiveTerms(node: BooleanQueryNode): string[] {
+  switch (node.type) {
+    case "term":
+      return [node.value];
+    case "not":
+      return [];
+    case "and":
+    case "or":
+      return node.children.flatMap(collectPositiveTerms);
+  }
+}
+
+function formatQueryTerm(term: string): string {
+  const trimmed = term.trim();
+  return /\s/.test(trimmed) ? `"${trimmed}"` : trimmed;
+}
+
 /**
- * The literal query strings a scan should send to a connector for a search:
- * every term in the boolean expression plus its approved variants (SC-2/SC-3).
- * The detection matcher (Sprint 4) still applies the full expression; discovery
- * only needs a broad net of terms to fetch candidate posts.
+ * Build single-tag hashtag candidates for Meta's `ig_hashtag_search`, which
+ * does not support boolean expressions or multi-word phrases (they collapse into
+ * nonexistent mega-hashtags). Produces clean subject hashtags + variants.
+ */
+export function buildInstagramHashtagQueries(
+  search: Pick<SearchRow, "keywords" | "approved_variants"> & {
+    monitored_names?: string[] | null;
+  },
+  maxTags = 5,
+): string[] {
+  const raw = search.approved_variants;
+  const approved =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, string[]>)
+      : {};
+
+  const seeds: string[] = [];
+  if (Array.isArray(search.monitored_names) && search.monitored_names.length > 0) {
+    for (const name of search.monitored_names) {
+      seeds.push(name, ...(approved[name] ?? []).slice(0, 3));
+    }
+  } else {
+    const parsed = parseBooleanQuery(search.keywords);
+    if (parsed.ok && parsed.ast) {
+      const baseTerms =
+        parsed.ast.type === "and" && parsed.ast.children.length > 0
+          ? collectPositiveTerms(parsed.ast.children[0]!)
+          : collectTerms(parsed.ast);
+      for (const term of baseTerms) {
+        seeds.push(term, ...(approved[term] ?? []).slice(0, 3));
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const seed of seeds) {
+    const collapsed = seed
+      .replaceAll(/[^a-zA-Z0-9_\u0900-\u097F]/g, "")
+      .toLowerCase();
+    if (!collapsed || collapsed.length < 3 || seen.has(collapsed)) continue;
+    seen.add(collapsed);
+    tags.push(collapsed);
+    if (tags.length >= maxTags) break;
+  }
+  return tags;
+}
+
+/**
+ * The literal query strings a scan should send to a connector for a search.
+ * When the boolean expression uses AND (e.g. `("Rahul") AND (scam OR fraud)`),
+ * modifier terms are ALWAYS paired with the subject name(s) so connectors
+ * never execute bare noisy queries like `"scam"` alone.
  */
 export function buildSearchQueryTexts(
-  search: Pick<SearchRow, "keywords" | "approved_variants">,
+  search: Pick<SearchRow, "keywords" | "approved_variants"> & {
+    monitored_names?: string[] | null;
+  },
 ): string[] {
   const parsed = parseBooleanQuery(search.keywords);
   if (!parsed.ok || !parsed.ast) return [];
@@ -65,13 +137,47 @@ export function buildSearchQueryTexts(
 
   const seen = new Set<string>();
   const texts: string[] = [];
+  const pushUnique = (value: string) => {
+    const trimmed = value.trim();
+    const key = trimmed.toLowerCase();
+    if (!trimmed || seen.has(key)) return;
+    seen.add(key);
+    texts.push(trimmed);
+  };
+
+  if (parsed.ast.type === "and" && parsed.ast.children.length >= 2) {
+    const [subjectNode, ...modifierNodes] = parsed.ast.children;
+    const subjects = [...new Set(collectPositiveTerms(subjectNode!))];
+    const modifiers = [
+      ...new Set(modifierNodes.flatMap(collectPositiveTerms)),
+    ].slice(0, 6);
+
+    for (const subject of subjects) {
+      const subjectForms = [subject, ...(approved[subject] ?? []).slice(0, 2)];
+      if (modifiers.length > 0) {
+        const modifierGroup =
+          modifiers.length === 1
+            ? formatQueryTerm(modifiers[0]!)
+            : `(${modifiers.map(formatQueryTerm).join(" OR ")})`;
+        pushUnique(`${formatQueryTerm(subject)} ${modifierGroup}`);
+      }
+      for (const form of subjectForms) {
+        pushUnique(form);
+      }
+    }
+    return texts;
+  }
+
   for (const term of collectTerms(parsed.ast)) {
-    for (const value of [term, ...(approved[term] ?? [])]) {
-      const trimmed = value.trim();
-      const key = trimmed.toLowerCase();
-      if (!trimmed || seen.has(key)) continue;
-      seen.add(key);
-      texts.push(trimmed);
+    const maxVariants =
+      Array.isArray(search.monitored_names) && search.monitored_names.length > 0
+        ? 3
+        : undefined;
+    const variants = maxVariants
+      ? (approved[term] ?? []).slice(0, maxVariants)
+      : approved[term] ?? [];
+    for (const value of [term, ...variants]) {
+      pushUnique(value);
     }
   }
   return texts;

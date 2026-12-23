@@ -13,17 +13,40 @@ import {
 import { TokenBucketRateLimiter } from "@/modules/connectors/rate-limit";
 import { getConnector } from "@/modules/connectors/registry";
 import { parseVideoUrl } from "@/modules/dedup/url";
+import { computeNextRunAt } from "@/modules/agents/schema";
+import {
+  assertScanAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
+import { TOKEN_COSTS } from "@/modules/billing/pricing";
+import { consumeUsageCredits } from "@/modules/billing/tokens";
+import { screenDiscoveryCandidatesWithSarvam } from "@/modules/classification/sarvam-screener";
 import { enqueueJob, type EnqueueJobInput } from "@/modules/queue/service";
 import type { DiscoveredVideoCandidate } from "@/modules/providers/discovery";
 import { SourcePlatformSchema, type SourcePlatform } from "@/modules/providers/types";
-import { buildSearchQueryTexts } from "@/modules/search/service";
+import {
+  buildInstagramHashtagQueries,
+  buildSearchQueryTexts,
+} from "@/modules/search/service";
 import { isOfficialChannelForTarget } from "@/modules/targets/official-channels";
 
 const logger = createLogger("discovery-service");
 
 type SearchConfigRow = Pick<
   Database["public"]["Tables"]["search"]["Row"],
-  "id" | "client_id" | "keywords" | "approved_variants"
+  | "id"
+  | "client_id"
+  | "name"
+  | "category"
+  | "keywords"
+  | "approved_variants"
+  | "exclusion_keywords"
+  | "monitored_names"
+  | "metadata"
+  | "schedule"
+  | "interval_hours"
+  | "status"
 >;
 
 /** A single unit of work in a scan: one query string to fetch with. */
@@ -108,14 +131,20 @@ export const StartScanInputSchema = z
     path: ["searchId"],
   });
 
-export const ManualIntakeInputSchema = z.object({
-  targetId: z.string().uuid(),
-  url: z.string().url("Please enter a valid video URL"),
-  title: z.string().trim().max(300).optional(),
-  notes: z.string().trim().max(2000).optional(),
-  /** Optional Search to attribute the pasted link to (SN-4/SN-6). */
-  searchId: z.string().uuid().optional(),
-});
+export const ManualIntakeInputSchema = z
+  .object({
+    targetId: z.string().uuid().optional(),
+    clientId: z.string().uuid().optional(),
+    url: z.string().url("Please enter a valid video URL"),
+    title: z.string().trim().max(300).optional(),
+    notes: z.string().trim().max(2000).optional(),
+    /** Optional Search / Agent to attribute the pasted link to (SN-4/SN-6). */
+    searchId: z.string().uuid().optional(),
+  })
+  .refine((value) => Boolean(value.targetId || value.clientId || value.searchId), {
+    message: "Provide targetId, clientId, or searchId",
+    path: ["url"],
+  });
 
 export interface ScanExecutionSummary {
   scanRunId: string;
@@ -190,14 +219,17 @@ async function persistCandidateVideo(options: {
 }): Promise<{ id: string; inserted: boolean }> {
   const admin = createAdminSupabaseClient();
 
-  // SN-4: the same item is stored once. Reuse the existing row when the
-  // platform id already exists, and refresh its last-seen timestamp.
-  const { data: existingByPlatformId } = await admin
+  // SN-4: reuse the item within the same tenant when already discovered, so
+  // separate customer workspaces stay completely isolated under RLS.
+  let existingQuery = admin
     .from("discovered_videos")
     .select("id")
     .eq("platform", options.candidate.platform)
-    .eq("platform_video_id", options.candidate.platformVideoId)
-    .maybeSingle();
+    .eq("platform_video_id", options.candidate.platformVideoId);
+  existingQuery = options.clientId
+    ? existingQuery.eq("client_id", options.clientId)
+    : existingQuery.is("client_id", null);
+  const { data: existingByPlatformId } = await existingQuery.maybeSingle();
 
   let itemId: string;
   let inserted = false;
@@ -296,7 +328,9 @@ export async function runDiscoveryScan(options: {
     }
     const { data, error: searchError } = await admin
       .from("search")
-      .select("id, client_id, keywords, approved_variants")
+      .select(
+        "id, client_id, name, category, keywords, approved_variants, exclusion_keywords, monitored_names, metadata, schedule, interval_hours, status",
+      )
       .eq("id", searchId)
       .eq("client_id", clientId)
       .maybeSingle();
@@ -307,7 +341,9 @@ export async function runDiscoveryScan(options: {
   } else if (clientId) {
     const { data: searches, error: searchError } = await admin
       .from("search")
-      .select("id, client_id, keywords, approved_variants")
+      .select(
+        "id, client_id, name, category, keywords, approved_variants, exclusion_keywords, monitored_names, metadata, schedule, interval_hours, status",
+      )
       .eq("client_id", clientId)
       .eq("status", "active")
       .order("created_at", { ascending: true })
@@ -319,6 +355,8 @@ export async function runDiscoveryScan(options: {
     searchId = searches?.[0]?.id ?? null;
     searchConfig = searches?.[0] ?? null;
   }
+
+  const billedWorkspace = await isBilledUserWorkspace(admin, clientId);
 
   // Honour the per-platform connector config (SN-2 pause, SN-7 rate/quota).
   let connectorConfig: ConnectorConfigRow | null = null;
@@ -382,6 +420,50 @@ export async function runDiscoveryScan(options: {
     };
   }
 
+  if (billedWorkspace && clientId) {
+    try {
+      const entitlements = await getWorkspaceEntitlements(admin, clientId);
+      assertScanAllowed(entitlements, {
+        platform: options.platform,
+        triggerType: options.triggerType,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Subscription or token check failed.";
+      await admin
+        .from("scan_runs")
+        .update({
+          status: "failed",
+          error_message: message,
+          completed_at: new Date().toISOString(),
+        })
+        .eq("id", scanRunId);
+      if (searchConfig) {
+        await admin
+          .from("search")
+          .update({
+            last_run_at: new Date().toISOString(),
+            last_run_status: "failed",
+            last_run_error: message,
+          })
+          .eq("id", searchConfig.id);
+      }
+      return {
+        scanRunId,
+        platform: options.platform,
+        status: "failed",
+        queriesExecuted: 0,
+        itemsFetched: 0,
+        newMatches: 0,
+        videosDiscovered: 0,
+        duplicatesSkipped: 0,
+        costUnits: 0,
+        quotaUnitsUsed: 0,
+        errors: [{ query: "*", message }],
+      };
+    }
+  }
+
   const connector = getConnector(options.platform);
 
   if (!connector || !connector.supports("searchPosts")) {
@@ -406,11 +488,54 @@ export async function runDiscoveryScan(options: {
     };
   }
 
+  const connectorHealth = await connector.healthCheck().catch(() => null);
+  const missingIgSearchId =
+    options.platform === "instagram" && !process.env.META_IG_USER_ID?.trim();
+  if ((connectorHealth && !connectorHealth.ready) || missingIgSearchId) {
+    const message = missingIgSearchId
+      ? "Instagram hashtag search requires META_IG_USER_ID to be configured (direct Reel URL intake still works)."
+      : connectorHealth?.details ||
+        `Platform "${options.platform}" credentials are not configured on the server.`;
+    await admin
+      .from("scan_runs")
+      .update({ status: "failed", error_message: message, completed_at: new Date().toISOString() })
+      .eq("id", scanRunId);
+    if (searchConfig) {
+      await admin
+        .from("search")
+        .update({
+          last_run_at: new Date().toISOString(),
+          last_run_status: "failed",
+          last_run_error: message,
+        })
+        .eq("id", searchConfig.id);
+    }
+
+    return {
+      scanRunId,
+      platform: options.platform,
+      status: "failed",
+      queriesExecuted: 0,
+      itemsFetched: 0,
+      newMatches: 0,
+      videosDiscovered: 0,
+      duplicatesSkipped: 0,
+      costUnits: 0,
+      quotaUnitsUsed: 0,
+      errors: [{ query: "*", message }],
+    };
+  }
+
   // Plan the queries: a Search's terms + approved variants (Sprint 3), falling
-  // back to the legacy per-target search_queries rows.
+  // back to the legacy per-target search_queries rows. Instagram uses hashtag
+  // queries rather than boolean expressions.
   let plan: PlannedQuery[];
   if (searchConfig) {
-    plan = buildSearchQueryTexts(searchConfig).map((text) => ({
+    const plannedTexts =
+      options.platform === "instagram"
+        ? buildInstagramHashtagQueries(searchConfig)
+        : buildSearchQueryTexts(searchConfig);
+    plan = plannedTexts.map((text) => ({
       rowId: null,
       text,
       includeShorts: false,
@@ -457,12 +582,22 @@ export async function runDiscoveryScan(options: {
   let itemsFetched = 0;
   let newMatches = 0;
   let duplicatesSkipped = 0;
+  let filteredIrrelevantCount = 0;
+  let filteredNormalCount = 0;
+  let filteredByExclusionCount = 0;
   let quotaUnitsUsed = 0;
   const errors: Array<{ query: string; message: string }> = [];
   const effectiveOrder = options.order ?? (options.incremental ? "date" : "relevance");
 
+  const searchContextNotes =
+    searchConfig?.metadata &&
+    typeof searchConfig.metadata === "object" &&
+    !Array.isArray(searchConfig.metadata) &&
+    typeof (searchConfig.metadata as Record<string, unknown>).contextNotes === "string"
+      ? ((searchConfig.metadata as Record<string, unknown>).contextNotes as string)
+      : undefined;
+
   for (const plannedQuery of plan) {
-    queriesExecuted += 1;
     try {
       const publishedAfter =
         options.incremental && plannedQuery.lastRunAt
@@ -484,10 +619,32 @@ export async function runDiscoveryScan(options: {
         publishedAfter,
       });
 
+      if (billedWorkspace && clientId) {
+        try {
+          await consumeUsageCredits(admin, {
+            clientId,
+            userId: options.triggeredBy,
+            tokens: TOKEN_COSTS.SCAN_QUERY_TOKENS,
+            queries: TOKEN_COSTS.SCAN_QUERY_UNITS,
+            action: "scan.query",
+            referenceType: "scan_run",
+            referenceId: scanRunId,
+            metadata: { platform: options.platform, query: plannedQuery.text },
+          });
+        } catch (creditError) {
+          const message =
+            creditError instanceof Error ? creditError.message : "Usage credit limit reached.";
+          errors.push({ query: plannedQuery.text, message });
+          break;
+        }
+      }
+
+      queriesExecuted += 1;
+
       quotaUnitsUsed += searchResult.quotaUnitsUsed;
       itemsFetched += searchResult.candidates.length;
 
-      for (const candidate of searchResult.candidates) {
+      const nonOfficialCandidates = searchResult.candidates.filter((candidate) => {
         const rawMeta =
           candidate.rawMetadata && typeof candidate.rawMetadata === "object"
             ? (candidate.rawMetadata as { channelHandle?: string | null })
@@ -500,9 +657,30 @@ export async function runDiscoveryScan(options: {
           })
         ) {
           duplicatesSkipped += 1;
-          continue;
+          return false;
         }
+        return true;
+      });
 
+      const screened = await screenDiscoveryCandidatesWithSarvam({
+        candidates: nonOfficialCandidates,
+        targetName: searchConfig?.name ?? target?.slug ?? "Target",
+        monitoredNames:
+          searchConfig?.monitored_names && searchConfig.monitored_names.length > 0
+            ? searchConfig.monitored_names
+            : searchConfig?.name
+              ? [searchConfig.name]
+              : [],
+        category: searchConfig?.category ?? "defamation",
+        contextNotes: searchContextNotes,
+        exclusionKeywords: searchConfig?.exclusion_keywords ?? [],
+      });
+
+      filteredIrrelevantCount += screened.filteredIrrelevantCount;
+      filteredNormalCount += screened.filteredNormalCount;
+      filteredByExclusionCount += screened.filteredByExclusionCount;
+
+      for (const candidate of screened.kept) {
         const saved = await persistCandidateVideo({
           targetId: options.targetId,
           clientId,
@@ -563,6 +741,9 @@ export async function runDiscoveryScan(options: {
       diagnostics: {
         searchId,
         duplicatesSkipped,
+        filteredIrrelevantCount,
+        filteredNormalCount,
+        filteredByExclusionCount,
         quotaUnitsUsed,
         order: effectiveOrder,
         errors,
@@ -570,6 +751,25 @@ export async function runDiscoveryScan(options: {
       completed_at: new Date().toISOString(),
     })
     .eq("id", scanRunId);
+
+  if (searchConfig) {
+    const completedAt = new Date();
+    await admin
+      .from("search")
+      .update({
+        last_run_at: completedAt.toISOString(),
+        last_run_status: finalStatus,
+        last_run_error:
+          errors.length > 0 ? errors.map((e) => `${e.query}: ${e.message}`).join(" | ") : null,
+        next_run_at: computeNextRunAt(
+          searchConfig.schedule,
+          searchConfig.interval_hours,
+          searchConfig.status,
+          completedAt,
+        ),
+      })
+      .eq("id", searchConfig.id);
+  }
 
   return {
     scanRunId,

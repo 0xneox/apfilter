@@ -1,12 +1,11 @@
 import { NextResponse } from "next/server";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
 import { getServerEnv } from "@/lib/env";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 
 export async function POST(_request: Request, context: { params: Promise<{ id: string }> }) {
   const actor = await getApiActor();
   if (!actor) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  if (!isAdmin(actor)) return NextResponse.json({ error: "Team-lead role required" }, { status: 403 });
 
   const { id } = await context.params;
   const { data: report } = await actor.supabase
@@ -15,6 +14,9 @@ export async function POST(_request: Request, context: { params: Promise<{ id: s
     .eq("id", id)
     .maybeSingle();
   if (!report) return NextResponse.json({ error: "Report not found" }, { status: 404 });
+  if (!(await canManageClient(actor, report.client_id))) {
+    return NextResponse.json({ error: "Workspace owner or team-lead role required" }, { status: 403 });
+  }
   if (report.status !== "generated" || !report.storage_bucket || !report.storage_path) {
     return NextResponse.json({ error: "Report must be generated before delivery" }, { status: 409 });
   }

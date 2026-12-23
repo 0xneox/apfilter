@@ -24,6 +24,10 @@ interface ScanItem {
   ingestionStatus: string;
   riskTier: string;
   riskLabel: string;
+  category?: string | null;
+  isAboutTarget?: boolean | null;
+  summary?: string | null;
+  isFilteredOut?: boolean;
 }
 
 interface ScanState {
@@ -37,6 +41,7 @@ interface ScanState {
   newMatches: number;
   videosDiscovered: number;
   costUnits: number;
+  preScreenedOutCount?: number;
   errorMessage: string | null;
   startedAt: string | null;
   completedAt: string | null;
@@ -99,6 +104,7 @@ export function LiveScanView({
 }: LiveScanViewProps) {
   const [scan, setScan] = useState<ScanState | null>(null);
   const [items, setItems] = useState<ScanItem[]>([]);
+  const [showFiltered, setShowFiltered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [polling, setPolling] = useState(false);
 
@@ -158,6 +164,10 @@ export function LiveScanView({
 
   const exportBase = "/api/export";
   const scoped = searchId ? `&searchId=${searchId}` : "";
+  const filteredItems = items.filter((item) => item.isFilteredOut);
+  const relevantItems = items.filter((item) => !item.isFilteredOut);
+  const visibleItems = showFiltered ? items : relevantItems;
+  const totalFilteredOut = (scan?.preScreenedOutCount ?? 0) + filteredItems.length;
 
   return (
     <div className="space-y-6">
@@ -255,6 +265,26 @@ export function LiveScanView({
         </div>
       )}
 
+      {totalFilteredOut > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+          <span>
+            Sarvam AI filtered out <strong>{totalFilteredOut}</strong> normal or unrelated video
+            {totalFilteredOut === 1 ? "" : "s"} so your feed focuses on relevant risks.
+          </span>
+          {filteredItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowFiltered((prev) => !prev)}
+              className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-100 hover:bg-emerald-500/25"
+            >
+              {showFiltered
+                ? "Hide filtered items"
+                : `Show ${filteredItems.length} post-analysis filtered`}
+            </button>
+          )}
+        </div>
+      )}
+
       <section className="rounded-xl border border-slate-800 bg-slate-900/60">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
@@ -262,11 +292,11 @@ export function LiveScanView({
             Results {isRunning ? "arriving" : ""}
           </div>
           <span className="text-[11px] text-slate-400">
-            {items.length} shown · {scan?.platform ?? initialPlatform}
+            {visibleItems.length} shown · {scan?.platform ?? initialPlatform}
           </span>
         </div>
 
-        {items.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="flex flex-col items-center gap-3 p-10 text-center">
             {isRunning ? (
               <Loader2 className="h-8 w-8 animate-spin text-slate-600" />
@@ -274,12 +304,18 @@ export function LiveScanView({
               <Radio className="h-8 w-8 text-slate-600" />
             )}
             <p className="text-sm font-medium text-white">
-              {isRunning ? "Scanning for matches…" : "No matches found"}
+              {isRunning
+                ? "Scanning for matches…"
+                : totalFilteredOut > 0
+                  ? "No adverse matches found (normal/unrelated videos filtered)"
+                  : "No matches found"}
             </p>
             <p className="max-w-md text-xs text-slate-400">
               {isRunning
                 ? "New results will appear here as the background worker stores them."
-                : "This search returned nothing. Check the platform strip on the dashboard — a paused source is not the same as \u201cnothing found\u201d."}
+                : totalFilteredOut > 0
+                  ? "Sarvam AI screened the fetched videos and found only normal or unrelated content."
+                  : "This search returned nothing. Check the platform strip on the dashboard — a paused source is not the same as \u201cnothing found\u201d."}
             </p>
           </div>
         ) : (
@@ -295,7 +331,7 @@ export function LiveScanView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
-                {items.map((item) => (
+                {visibleItems.map((item) => (
                   <tr key={item.id} className="align-top">
                     <td className="max-w-md px-5 py-3">
                       <a

@@ -125,6 +125,13 @@ export class SarvamClassificationProvider implements ClassificationProvider {
       promptVersion: CLASSIFICATION_PROMPT_VERSION,
       output,
       rawOutput: rawParsed,
+      usage: json.usage
+        ? {
+            promptTokens: json.usage.prompt_tokens ?? null,
+            completionTokens: json.usage.completion_tokens ?? null,
+            totalTokens: json.usage.total_tokens ?? null,
+          }
+        : undefined,
     };
   }
 

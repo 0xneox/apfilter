@@ -5,6 +5,12 @@ import { createLogger } from "@/lib/logger";
 import type { Database, Json } from "@/lib/supabase/types";
 import { FfmpegMediaExtractionProvider } from "@/modules/extraction/ffmpeg-extractor";
 import {
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
+import { TOKEN_COSTS } from "@/modules/billing/pricing";
+import { consumeUsageCredits } from "@/modules/billing/tokens";
+import {
   ensureRemoteThumbnailAsset,
   ensureYouTubeThumbnailAsset,
 } from "@/modules/extraction/youtube-thumbnails";
@@ -268,6 +274,30 @@ async function enrichVisualAssets(
   const vision = configuredVisionProvider();
   if (visualAssets.length === 0 || !vision) return { ocrCount: 0 };
 
+  if (await isBilledUserWorkspace(supabase, video.client_id)) {
+    const clientId = video.client_id!;
+    const entitlements = await getWorkspaceEntitlements(supabase, clientId);
+    if (!entitlements.subscriptionActive || !entitlements.plan.features.aiClassification) {
+      return { ocrCount: 0, warning: "Visual OCR skipped: active paid plan required." };
+    }
+    try {
+      await consumeUsageCredits(supabase, {
+        clientId,
+        tokens: TOKEN_COSTS.AI_VISION_TOKENS,
+        queries: 0,
+        action: "ai.vision",
+        referenceType: "discovered_video",
+        referenceId: video.id,
+      });
+    } catch (creditError) {
+      return {
+        ocrCount: 0,
+        warning:
+          creditError instanceof Error ? creditError.message : "Visual OCR skipped: token balance exhausted.",
+      };
+    }
+  }
+
   let result: VisionAnalysisResult;
   try {
     result = await vision.analyzeFrames({
@@ -438,26 +468,55 @@ export async function transcribeForDetection(
     if (audio) {
       const env = getEnvironmentStatus();
       if (env.sarvamConfigured) {
-        const provider = new SarvamTranscriptionProvider();
-        try {
-          const keyterms = await loadTranscriptionKeyterms(supabase, input);
-          const result = await provider.transcribeAudio({
-            videoId: video.id,
-            audioStorageBucket: audio.storage_bucket,
-            audioStoragePath: audio.storage_path,
-            languageHint: video.language ?? undefined,
-            keyterms,
-          });
-          if (result.fullText.trim()) {
-            await persistTranscript(supabase, video.id, result);
-            transcriptCreated = true;
-            note = `Transcript created with ${provider.name}.`;
+        let canTranscribe = true;
+        if (await isBilledUserWorkspace(supabase, video.client_id)) {
+          const clientId = video.client_id!;
+          const entitlements = await getWorkspaceEntitlements(supabase, clientId);
+          if (!entitlements.subscriptionActive || !entitlements.plan.features.aiClassification) {
+            canTranscribe = false;
+            note = "Sarvam transcription skipped: active paid plan required.";
+          } else {
+            try {
+              await consumeUsageCredits(supabase, {
+                clientId,
+                tokens: TOKEN_COSTS.AI_STT_TOKENS,
+                queries: 0,
+                action: "ai.stt",
+                referenceType: "discovered_video",
+                referenceId: video.id,
+              });
+            } catch (creditError) {
+              canTranscribe = false;
+              note =
+                creditError instanceof Error
+                  ? `Transcription skipped: ${creditError.message}`
+                  : "Transcription skipped: insufficient tokens.";
+            }
           }
-        } catch (error) {
-          note = `Sarvam transcription failed; detection continues without transcript: ${
-            error instanceof Error ? error.message : "unknown provider error"
-          }`;
-          logger.error(note, { contentItemId: video.id });
+        }
+
+        if (canTranscribe) {
+          const provider = new SarvamTranscriptionProvider();
+          try {
+            const keyterms = await loadTranscriptionKeyterms(supabase, input);
+            const result = await provider.transcribeAudio({
+              videoId: video.id,
+              audioStorageBucket: audio.storage_bucket,
+              audioStoragePath: audio.storage_path,
+              languageHint: video.language ?? undefined,
+              keyterms,
+            });
+            if (result.fullText.trim()) {
+              await persistTranscript(supabase, video.id, result);
+              transcriptCreated = true;
+              note = `Transcript created with ${provider.name}.`;
+            }
+          } catch (error) {
+            note = `Sarvam transcription failed; detection continues without transcript: ${
+              error instanceof Error ? error.message : "unknown provider error"
+            }`;
+            logger.error(note, { contentItemId: video.id });
+          }
         }
       }
     }

@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
+import { getApiActor } from "@/lib/api/guard";
+import { AppError } from "@/lib/errors";
 import { getEnvironmentStatus } from "@/lib/env";
 import { createLogger } from "@/lib/logger";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { Database } from "@/lib/supabase/types";
+import {
+  assertFeatureAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import {
   SeverityTierValues,
   type SeverityFilter,
@@ -131,13 +138,28 @@ async function loadReportScreenshots(
 
 export async function GET(request: Request) {
   try {
-    const supabase = await createServerSupabaseClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
+    const actor = await getApiActor();
+    if (!actor) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+    const supabase = actor.supabase;
+
+    if (
+      actor.primaryClientId &&
+      (await isBilledUserWorkspace(supabase, actor.primaryClientId))
+    ) {
+      const entitlements = await getWorkspaceEntitlements(supabase, actor.primaryClientId);
+      try {
+        assertFeatureAllowed(entitlements, "exports", "exports");
+      } catch (err) {
+        if (err instanceof AppError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: err.statusCode },
+          );
+        }
+        throw err;
+      }
     }
 
     const { searchParams } = new URL(request.url);

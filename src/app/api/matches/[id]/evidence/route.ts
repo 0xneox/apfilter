@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { getApiActor } from "@/lib/api/guard";
+import { AppError } from "@/lib/errors";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  assertFeatureAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import { enqueueJob } from "@/modules/queue/service";
 import { listEvidencePacks } from "@/modules/evidence/service";
 
@@ -55,6 +61,21 @@ export async function POST(
       .maybeSingle();
     if (!match) {
       return NextResponse.json({ error: "Match not found" }, { status: 404 });
+    }
+
+    if (await isBilledUserWorkspace(actor.supabase, match.client_id)) {
+      const entitlements = await getWorkspaceEntitlements(actor.supabase, match.client_id);
+      try {
+        assertFeatureAllowed(entitlements, "evidencePacks", "evidence packs");
+      } catch (err) {
+        if (err instanceof AppError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: err.statusCode },
+          );
+        }
+        throw err;
+      }
     }
 
     const admin = createAdminSupabaseClient();

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
 import { recordAuditEvent } from "@/modules/audit/service";
 import { resolveSuggestedExclusion } from "@/modules/review/service";
@@ -13,8 +13,8 @@ const ResolveSchema = z.object({
 
 /**
  * RV-8 — resolve a dismissal-derived suggested exclusion. Accepting writes the
- * value into the originating search's exclusion list, so it is admin-only
- * (search configuration is admin-owned); rejecting only closes the suggestion.
+ * value into the originating search's exclusion list (allowed for workspace
+ * owners and admins).
  */
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
@@ -32,9 +32,24 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
 
     const { id } = await context.params;
-    if (parsed.data.action === "accept" && !isAdmin(actor)) {
+    const { data: suggestion, error: readError } = await actor.supabase
+      .from("suggested_exclusion")
+      .select("id, client_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (readError) {
+      return NextResponse.json({ error: readError.message }, { status: 500 });
+    }
+    if (!suggestion) {
+      return NextResponse.json({ error: "Suggested exclusion not found" }, { status: 404 });
+    }
+
+    if (
+      parsed.data.action === "accept" &&
+      !(await canManageClient(actor, suggestion.client_id))
+    ) {
       return NextResponse.json(
-        { error: "Admin role required to change a search's exclusions" },
+        { error: "Workspace owner or admin role required to change exclusions" },
         { status: 403 },
       );
     }

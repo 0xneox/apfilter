@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
+import { AppError } from "@/lib/errors";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  assertFeatureAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import { enqueueJob } from "@/modules/queue/service";
 import { ExportFiltersSchema } from "@/modules/export/schema";
 import type { Json } from "@/lib/supabase/types";
@@ -42,9 +48,24 @@ export async function POST(request: Request) {
   if (new Date(body.periodStart) > new Date(body.periodEnd)) {
     return NextResponse.json({ error: "periodStart must be before periodEnd" }, { status: 400 });
   }
-  if (body.generateNow && !isAdmin(actor)) {
-    return NextResponse.json({ error: "Team-lead approval is required before generation" }, { status: 403 });
+  if (!(await canManageClient(actor, body.clientId))) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  if (await isBilledUserWorkspace(actor.supabase, body.clientId)) {
+    const entitlements = await getWorkspaceEntitlements(actor.supabase, body.clientId);
+    try {
+      assertFeatureAllowed(entitlements, "exports", "report generation");
+    } catch (err) {
+      if (err instanceof AppError) {
+        return NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: err.statusCode },
+        );
+      }
+      throw err;
+    }
+  }
+  // Workspace owners (canManageClient) and admins are authorized to approve & generate.
   if (body.searchId) {
     const { data: search, error: searchError } = await actor.supabase
       .from("search")

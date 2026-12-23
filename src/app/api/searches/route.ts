@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
 import { AppError } from "@/lib/errors";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
 import type { Database } from "@/lib/supabase/types";
 import { recordAuditEvent } from "@/modules/audit/service";
+import {
+  assertAgentConfigAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import { collectOfficialExclusions, listProtectedEntities } from "@/modules/clients/service";
 import { clientQuotaErrorResponse } from "@/modules/clients/quota-errors";
 import { createSearchSchema } from "@/modules/search/schema";
@@ -40,9 +45,6 @@ export async function POST(request: Request) {
     if (!actor) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
-    if (!isAdmin(actor)) {
-      return NextResponse.json({ error: "Admin role required" }, { status: 403 });
-    }
 
     const parsed = createSearchSchema.safeParse(await request.json());
     if (!parsed.success) {
@@ -50,6 +52,21 @@ export async function POST(request: Request) {
         { error: "Invalid search payload", details: parsed.error.flatten() },
         { status: 400 },
       );
+    }
+
+    if (!(await canManageClient(actor, parsed.data.clientId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    if (await isBilledUserWorkspace(actor.supabase, parsed.data.clientId)) {
+      const entitlements = await getWorkspaceEntitlements(actor.supabase, parsed.data.clientId);
+      assertAgentConfigAllowed(entitlements, {
+        targetStatus: "draft",
+        monitoredNamesCount: 1,
+        platforms: parsed.data.platforms,
+        schedule: parsed.data.schedule,
+        intervalHours: parsed.data.intervalHours,
+      });
     }
 
     const entities = await listProtectedEntities(actor.supabase, parsed.data.clientId);

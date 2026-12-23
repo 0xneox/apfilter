@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
+import { AppError } from "@/lib/errors";
+import { createAdminSupabaseClient } from "@/lib/supabase/server";
+import {
+  assertFeatureAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import { nextScheduledRun } from "@/modules/export/report";
 
 const ScheduleSchema = z.object({
@@ -26,12 +33,28 @@ export async function GET() {
 export async function POST(request: Request) {
   const actor = await getApiActor();
   if (!actor) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  if (!isAdmin(actor)) return NextResponse.json({ error: "Team-lead role required" }, { status: 403 });
   const parsed = ScheduleSchema.safeParse(await request.json());
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid schedule", details: parsed.error.flatten() }, { status: 400 });
   }
   const body = parsed.data;
+  if (!(await canManageClient(actor, body.clientId))) {
+    return NextResponse.json({ error: "Workspace owner or team-lead role required" }, { status: 403 });
+  }
+  if (await isBilledUserWorkspace(actor.supabase, body.clientId)) {
+    const entitlements = await getWorkspaceEntitlements(actor.supabase, body.clientId);
+    try {
+      assertFeatureAllowed(entitlements, "exports", "scheduled exports");
+    } catch (err) {
+      if (err instanceof AppError) {
+        return NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: err.statusCode },
+        );
+      }
+      throw err;
+    }
+  }
   const { data: preset, error: presetError } = await actor.supabase
     .from("export_preset")
     .select("id")
@@ -43,7 +66,8 @@ export async function POST(request: Request) {
   const hour = body.hourUtc ?? 6;
   const nextRunAt = nextScheduledRun(body.cadence, new Date(), hour, body.weekday);
 
-  const { data, error } = await actor.supabase
+  const admin = createAdminSupabaseClient();
+  const { data, error } = await admin
     .from("export_schedule")
     .insert({
       client_id: body.clientId,

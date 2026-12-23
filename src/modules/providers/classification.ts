@@ -26,6 +26,11 @@ export interface ClassificationResult {
   promptVersion: string;
   output: StructuredClassificationOutput;
   rawOutput: Record<string, unknown>;
+  usage?: {
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number | null;
+  };
 }
 
 export interface EmbeddingResult {

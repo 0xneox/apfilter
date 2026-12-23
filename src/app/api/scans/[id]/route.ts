@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getApiActor } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
+import { ADVERSE_CATEGORIES } from "@/modules/classification/prompts";
 import {
   computeSeverityTier,
   formatSeverityTierLabel,
@@ -8,11 +9,20 @@ import {
 import type { ContentCategory } from "@/modules/providers/types";
 
 const logger = createLogger("api-scan-state");
+const ADVERSE_SET = new Set<string>(ADVERSE_CATEGORIES);
+
+function readDiagnosticNumber(diagnostics: unknown, key: string): number {
+  if (!diagnostics || typeof diagnostics !== "object" || Array.isArray(diagnostics)) {
+    return 0;
+  }
+  const value = (diagnostics as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
 
 /**
  * Screen B2: poll one scan run's progress and its newest results. Items arrive
- * as the background worker stores them, so this is called repeatedly by the
- * live view.
+ * as the background worker stores them, while Sarvam-filtered normal/unrelated
+ * items are flagged so the UI hides noise by default.
  */
 export async function GET(
   _request: Request,
@@ -28,7 +38,7 @@ export async function GET(
     const { data: scan, error } = await actor.supabase
       .from("scan_runs")
       .select(
-        "id, status, platform, search_id, client_id, queries_executed, items_fetched, new_matches, videos_discovered, cost_units, error_message, started_at, completed_at, created_at",
+        "id, status, platform, search_id, client_id, queries_executed, items_fetched, new_matches, videos_discovered, cost_units, diagnostics, error_message, started_at, completed_at, created_at",
       )
       .eq("id", id)
       .maybeSingle();
@@ -46,26 +56,53 @@ export async function GET(
       .order("discovered_at", { ascending: false })
       .limit(100);
 
-    // Surface a risk level where an analysis already exists (Sprint 4 lands the
-    // classifier); otherwise the item is tagged pending analysis.
     const videoIds = (videos ?? []).map((video) => video.id);
-    const categoryByVideo = new Map<string, ContentCategory>();
+    const analysisByVideo = new Map<
+      string,
+      { category: ContentCategory; isAboutTarget: boolean; summary: string }
+    >();
+    const matchByVideo = new Set<string>();
+
     if (videoIds.length > 0) {
-      const { data: analyses } = await actor.supabase
-        .from("analyses")
-        .select("video_id, category, created_at")
-        .in("video_id", videoIds)
-        .order("created_at", { ascending: false });
-      for (const analysis of analyses ?? []) {
-        if (analysis.category && !categoryByVideo.has(analysis.video_id)) {
-          categoryByVideo.set(analysis.video_id, analysis.category);
+      const [analysesRes, matchesRes] = await Promise.all([
+        actor.supabase
+          .from("analyses")
+          .select("video_id, category, is_about_target, summary, created_at")
+          .in("video_id", videoIds)
+          .order("created_at", { ascending: false }),
+        actor.supabase
+          .from("match")
+          .select("content_item_id")
+          .in("content_item_id", videoIds),
+      ]);
+
+      for (const analysis of analysesRes.data ?? []) {
+        if (analysis.category && !analysisByVideo.has(analysis.video_id)) {
+          analysisByVideo.set(analysis.video_id, {
+            category: analysis.category,
+            isAboutTarget: analysis.is_about_target,
+            summary: analysis.summary ?? "",
+          });
         }
+      }
+      for (const m of matchesRes.data ?? []) {
+        matchByVideo.add(m.content_item_id);
       }
     }
 
     const items = (videos ?? []).map((video) => {
-      const category = categoryByVideo.get(video.id) ?? null;
+      const analysis = analysisByVideo.get(video.id) ?? null;
+      const category = analysis?.category ?? null;
       const riskTier = computeSeverityTier(category);
+      const hasMatch = matchByVideo.has(video.id);
+      const isFilteredOut = Boolean(
+        analysis &&
+          (!analysis.isAboutTarget ||
+            category === "NEUTRAL" ||
+            category === "POSITIVE" ||
+            (!ADVERSE_SET.has(category ?? "") && !hasMatch)),
+      );
+
       return {
         id: video.id,
         platform: video.platform,
@@ -77,9 +114,34 @@ export async function GET(
         discoveredAt: video.discovered_at,
         ingestionStatus: video.ingestion_status,
         riskTier,
-        riskLabel: category ? formatSeverityTierLabel(riskTier) : "Pending analysis",
+        riskLabel: analysis
+          ? !analysis.isAboutTarget
+            ? "Unrelated (Filtered)"
+            : category === "NEUTRAL" || category === "POSITIVE"
+              ? `Normal / ${category}`
+              : formatSeverityTierLabel(riskTier)
+          : "Pending analysis",
+        category,
+        isAboutTarget: analysis?.isAboutTarget ?? null,
+        summary: analysis?.summary ?? null,
+        isFilteredOut,
       };
     });
+
+    const filteredIrrelevantCount = readDiagnosticNumber(
+      scan.diagnostics,
+      "filteredIrrelevantCount",
+    );
+    const filteredNormalCount = readDiagnosticNumber(
+      scan.diagnostics,
+      "filteredNormalCount",
+    );
+    const filteredByExclusionCount = readDiagnosticNumber(
+      scan.diagnostics,
+      "filteredByExclusionCount",
+    );
+    const preScreenedOutCount =
+      filteredIrrelevantCount + filteredNormalCount + filteredByExclusionCount;
 
     return NextResponse.json(
       {
@@ -94,6 +156,7 @@ export async function GET(
           newMatches: scan.new_matches,
           videosDiscovered: scan.videos_discovered,
           costUnits: scan.cost_units,
+          preScreenedOutCount,
           errorMessage: scan.error_message,
           startedAt: scan.started_at,
           completedAt: scan.completed_at,

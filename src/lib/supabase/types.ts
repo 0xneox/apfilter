@@ -111,6 +111,12 @@ export type EvidenceFileKind =
   | "comments"
   | "other";
 
+export type SubscriptionStatus = "inactive" | "active" | "past_due" | "cancelled";
+
+export type BillingProvider = "mock" | "stripe" | "razorpay";
+
+export type TokenLedgerEntryType = "grant" | "consume" | "refund" | "expire" | "adjustment";
+
 export type ReportStatus =
   | "draft"
   | "pending_approval"
@@ -763,6 +769,7 @@ export interface Database {
           id: string;
           slug: string;
           name: string;
+          owner_user_id: string | null;
           status: ClientStatus;
           categories: string[];
           platforms: string[];
@@ -779,6 +786,7 @@ export interface Database {
           id?: string;
           slug: string;
           name: string;
+          owner_user_id?: string | null;
           status?: ClientStatus;
           categories?: string[];
           platforms?: string[];
@@ -795,6 +803,7 @@ export interface Database {
           id?: string;
           slug?: string;
           name?: string;
+          owner_user_id?: string | null;
           status?: ClientStatus;
           categories?: string[];
           platforms?: string[];
@@ -1013,6 +1022,11 @@ export interface Database {
           back_search_to: string | null;
           confidence_threshold: number;
           linked_entity_ids: string[];
+          monitored_names: string[];
+          last_run_at: string | null;
+          next_run_at: string | null;
+          last_run_status: string | null;
+          last_run_error: string | null;
           metadata: Json;
           created_at: string;
           updated_at: string;
@@ -1037,6 +1051,11 @@ export interface Database {
           back_search_to?: string | null;
           confidence_threshold?: number;
           linked_entity_ids?: string[];
+          monitored_names?: string[];
+          last_run_at?: string | null;
+          next_run_at?: string | null;
+          last_run_status?: string | null;
+          last_run_error?: string | null;
           metadata?: Json;
           created_at?: string;
           updated_at?: string;
@@ -1061,6 +1080,11 @@ export interface Database {
           back_search_to?: string | null;
           confidence_threshold?: number;
           linked_entity_ids?: string[];
+          monitored_names?: string[];
+          last_run_at?: string | null;
+          next_run_at?: string | null;
+          last_run_status?: string | null;
+          last_run_error?: string | null;
           metadata?: Json;
           created_at?: string;
           updated_at?: string;
@@ -1739,6 +1763,220 @@ export interface Database {
         Update: never;
         Relationships: [];
       };
+      plans: {
+        Row: {
+          id: string;
+          name: string;
+          description: string;
+          price_cents: number;
+          currency: string;
+          billing_interval: string;
+          monthly_tokens: number;
+          monthly_queries: number;
+          max_active_agents: number;
+          max_names_per_agent: number;
+          allowed_platforms: string[];
+          allowed_schedules: string[];
+          min_interval_hours: number;
+          features: Json;
+          is_active: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id: string;
+          name: string;
+          description?: string;
+          price_cents: number;
+          currency?: string;
+          billing_interval?: string;
+          monthly_tokens: number;
+          monthly_queries: number;
+          max_active_agents: number;
+          max_names_per_agent: number;
+          allowed_platforms?: string[];
+          allowed_schedules?: string[];
+          min_interval_hours?: number;
+          features?: Json;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          name?: string;
+          description?: string;
+          price_cents?: number;
+          currency?: string;
+          billing_interval?: string;
+          monthly_tokens?: number;
+          monthly_queries?: number;
+          max_active_agents?: number;
+          max_names_per_agent?: number;
+          allowed_platforms?: string[];
+          allowed_schedules?: string[];
+          min_interval_hours?: number;
+          features?: Json;
+          is_active?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      subscriptions: {
+        Row: {
+          id: string;
+          client_id: string;
+          user_id: string;
+          plan_id: string;
+          status: SubscriptionStatus;
+          provider: BillingProvider;
+          provider_customer_id: string | null;
+          provider_subscription_id: string | null;
+          current_period_start: string | null;
+          current_period_end: string | null;
+          cancel_at_period_end: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          user_id: string;
+          plan_id: string;
+          status?: SubscriptionStatus;
+          provider?: BillingProvider;
+          provider_customer_id?: string | null;
+          provider_subscription_id?: string | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          cancel_at_period_end?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          user_id?: string;
+          plan_id?: string;
+          status?: SubscriptionStatus;
+          provider?: BillingProvider;
+          provider_customer_id?: string | null;
+          provider_subscription_id?: string | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          cancel_at_period_end?: boolean;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      billing_events: {
+        Row: {
+          id: string;
+          client_id: string;
+          user_id: string | null;
+          subscription_id: string | null;
+          provider: string;
+          event_type: string;
+          amount_cents: number;
+          currency: string;
+          metadata: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          user_id?: string | null;
+          subscription_id?: string | null;
+          provider?: string;
+          event_type: string;
+          amount_cents?: number;
+          currency?: string;
+          metadata?: Json;
+          created_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
+      token_accounts: {
+        Row: {
+          client_id: string;
+          user_id: string;
+          token_balance: number;
+          monthly_token_allowance: number;
+          tokens_used_this_period: number;
+          query_balance: number;
+          monthly_query_allowance: number;
+          queries_used_this_period: number;
+          period_start: string | null;
+          period_end: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          client_id: string;
+          user_id: string;
+          token_balance?: number;
+          monthly_token_allowance?: number;
+          tokens_used_this_period?: number;
+          query_balance?: number;
+          monthly_query_allowance?: number;
+          queries_used_this_period?: number;
+          period_start?: string | null;
+          period_end?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          user_id?: string;
+          token_balance?: number;
+          monthly_token_allowance?: number;
+          tokens_used_this_period?: number;
+          query_balance?: number;
+          monthly_query_allowance?: number;
+          queries_used_this_period?: number;
+          period_start?: string | null;
+          period_end?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      token_ledger: {
+        Row: {
+          id: number;
+          client_id: string;
+          user_id: string | null;
+          entry_type: TokenLedgerEntryType;
+          token_delta: number;
+          query_delta: number;
+          balance_after: number;
+          query_balance_after: number;
+          action: string;
+          reference_type: string | null;
+          reference_id: string | null;
+          provider_tokens_used: number | null;
+          metadata: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: number;
+          client_id: string;
+          user_id?: string | null;
+          entry_type: TokenLedgerEntryType;
+          token_delta: number;
+          query_delta?: number;
+          balance_after: number;
+          query_balance_after: number;
+          action: string;
+          reference_type?: string | null;
+          reference_id?: string | null;
+          provider_tokens_used?: number | null;
+          metadata?: Json;
+          created_at?: string;
+        };
+        Update: never;
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1799,6 +2037,34 @@ export interface Database {
           p_limit?: number;
         };
         Returns: number;
+      };
+      grant_plan_credits: {
+        Args: {
+          p_client_id: string;
+          p_user_id: string;
+          p_tokens: number;
+          p_queries: number;
+          p_action: string;
+          p_period_start: string;
+          p_period_end: string;
+          p_reference_id?: string | null;
+          p_metadata?: Json;
+        };
+        Returns: Database["public"]["Tables"]["token_accounts"]["Row"];
+      };
+      consume_usage_credits: {
+        Args: {
+          p_client_id: string;
+          p_user_id: string | null;
+          p_tokens: number;
+          p_queries: number;
+          p_action: string;
+          p_reference_type?: string | null;
+          p_reference_id?: string | null;
+          p_provider_tokens?: number | null;
+          p_metadata?: Json;
+        };
+        Returns: Database["public"]["Tables"]["token_accounts"]["Row"];
       };
     };
     Enums: {

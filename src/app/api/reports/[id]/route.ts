@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { enqueueJob } from "@/modules/queue/service";
 
@@ -27,22 +27,23 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!report) return NextResponse.json({ error: "Report not found" }, { status: 404 });
 
   const action = parsed.data.action;
-  if ((action === "approve" || action === "reject" || action === "cancel") && !isAdmin(actor)) {
-    return NextResponse.json({ error: "Team-lead role required" }, { status: 403 });
+  if (!(await canManageClient(actor, report.client_id))) {
+    return NextResponse.json({ error: "Workspace owner or team-lead role required" }, { status: 403 });
   }
+
+  const admin = createAdminSupabaseClient();
 
   if (action === "submit") {
     if (!["draft", "failed"].includes(report.status)) {
       return NextResponse.json({ error: `Cannot submit report in ${report.status} status` }, { status: 409 });
     }
-    const admin = createAdminSupabaseClient();
     const { error } = await admin
       .from("period_report")
       .update({ status: "pending_approval", error: parsed.data.reason ?? null })
       .eq("id", id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   } else if (action === "approve") {
-    const { error } = await actor.supabase
+    const { error } = await admin
       .from("period_report")
       .update({
         status: "approved",
@@ -53,22 +54,21 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       .eq("id", id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   } else if (action === "reject") {
-    const { error } = await actor.supabase
+    const { error } = await admin
       .from("period_report")
-      .update({ status: "draft", error: parsed.data.reason ?? "Rejected by team lead" })
+      .update({ status: "draft", error: parsed.data.reason ?? "Rejected by reviewer" })
       .eq("id", id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   } else if (action === "cancel") {
-    const { error } = await actor.supabase
+    const { error } = await admin
       .from("period_report")
       .update({ status: "cancelled", error: parsed.data.reason ?? null })
       .eq("id", id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   } else {
     if (report.status !== "approved") {
-      return NextResponse.json({ error: "Report must be team-lead approved first" }, { status: 409 });
+      return NextResponse.json({ error: "Report must be approved first" }, { status: 409 });
     }
-    const admin = createAdminSupabaseClient();
     await enqueueJob(admin, {
       queue: "export",
       jobType: "export.report",

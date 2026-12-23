@@ -90,28 +90,32 @@ export default async function DiscoveriesPage({
     params.status && validStatuses.has(params.status)
       ? (params.status as DiscoveryStatusFilter)
       : "all";
-  const hasExplicitFilter =
-    Boolean(params.severity) ||
-    Boolean(params.category && params.category !== "all") ||
-    Boolean(params.status && params.status !== "all") ||
-    Boolean(params.q?.trim()) ||
-    params.adverseOnly !== undefined;
+  const explicitlyWantsNonAdverse =
+    params.severity === "all" ||
+    params.severity === "NON_ADVERSE" ||
+    params.category === "NEUTRAL" ||
+    params.category === "POSITIVE" ||
+    params.category === "UNCERTAIN" ||
+    params.adverseOnly === "false";
   // Default Intelligence Feed to actionable defamation + critical commentary,
-  // hiding low-signal trolls/memes unless the user explicitly opts in.
+  // hiding normal/unrelated videos even when searching by keyword or platform.
   const severity: SeverityFilter =
     params.severity && validSeverities.has(params.severity)
       ? (params.severity as SeverityFilter)
-      : hasExplicitFilter
+      : explicitlyWantsNonAdverse
         ? "all"
         : "high_risk_and_criticism";
   const mode: SearchMode =
     params.mode === "semantic" || params.mode === "hybrid" ? params.mode : "keyword";
   const adverseOnly =
-    params.adverseOnly === "true" ||
-    severity === "high_and_teasing" ||
-    severity === "high_risk_and_criticism" ||
-    severity === "HIGH_RISK_DEFAMATION" ||
-    severity === "TEASING_HARASSMENT";
+    !explicitlyWantsNonAdverse &&
+    (params.adverseOnly === "true" ||
+      severity === "high_and_teasing" ||
+      severity === "high_risk_and_criticism" ||
+      severity === "HIGH_RISK_DEFAMATION" ||
+      severity === "TEASING_HARASSMENT" ||
+      category !== "all");
+  const aboutTargetOnly = !explicitlyWantsNonAdverse;
   const includeOfficial = params.includeOfficial === "true";
   const query = params.q?.trim() ?? "";
 
@@ -123,7 +127,7 @@ export default async function DiscoveriesPage({
     status,
     excludeOfficial: !includeOfficial,
     adverseOnly,
-    aboutTargetOnly: adverseOnly,
+    aboutTargetOnly,
     excludeDismissed: adverseOnly,
     query: query || undefined,
     limit: 500,

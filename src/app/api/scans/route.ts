@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
-import { getApiActor } from "@/lib/api/guard";
+import { canManageClient, getApiActor } from "@/lib/api/guard";
+import { AppError } from "@/lib/errors";
 import { createLogger } from "@/lib/logger";
 import { createAdminSupabaseClient } from "@/lib/supabase/server";
 import { recordAuditEvent } from "@/modules/audit/service";
+import {
+  assertScanAllowed,
+  getWorkspaceEntitlements,
+  isBilledUserWorkspace,
+} from "@/modules/billing/entitlements";
 import { clientQuotaErrorResponse } from "@/modules/clients/quota-errors";
 import { ensureClientTarget, StartScanInputSchema } from "@/modules/discovery/service";
 import { enqueueJob } from "@/modules/queue/service";
@@ -60,6 +66,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "A searchId or targetId is required" }, { status: 400 });
     }
 
+    if (clientId) {
+      if (!(await canManageClient(actor, clientId))) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      if (await isBilledUserWorkspace(admin, clientId)) {
+        const entitlements = await getWorkspaceEntitlements(admin, clientId);
+        assertScanAllowed(entitlements, { platform, triggerType: "manual" });
+      }
+    }
+
     const { data: scanRun, error: runError } = await admin
       .from("scan_runs")
       .insert({
@@ -112,6 +128,12 @@ export async function POST(request: Request) {
     const quotaResponse = clientQuotaErrorResponse(error);
     if (quotaResponse) {
       return NextResponse.json({ error: quotaResponse.error }, { status: quotaResponse.status });
+    }
+    if (error instanceof AppError) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.statusCode },
+      );
     }
     return NextResponse.json({ error: message }, { status: 500 });
   }

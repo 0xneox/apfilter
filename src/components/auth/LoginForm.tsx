@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Lock, ShieldCheck } from "lucide-react";
@@ -151,6 +152,13 @@ export function LoginForm({
             <Lock className="h-4 w-4" />
             {submitting ? "Signing in..." : "Sign in to Console"}
           </button>
+
+          <p className="pt-2 text-center text-xs text-slate-400">
+            New here?{" "}
+            <Link href="/signup" className="font-medium text-sky-400 hover:text-sky-300">
+              Create an account
+            </Link>
+          </p>
         </form>
       )}
     </div>

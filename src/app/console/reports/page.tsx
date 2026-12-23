@@ -15,7 +15,7 @@ export default async function ReportsPage() {
       userId
         ? supabase.from("app_users").select("role").eq("id", userId).maybeSingle()
         : Promise.resolve({ data: null }),
-      supabase.from("clients").select("id, name").order("name"),
+      supabase.from("clients").select("id, name, owner_user_id").order("name"),
       supabase.from("export_preset").select("id, name, format").order("name"),
       supabase.from("search").select("id, name").order("name"),
       supabase.from("period_report").select("*").order("created_at", { ascending: false }).limit(500),
@@ -25,7 +25,9 @@ export default async function ReportsPage() {
         .order("created_at", { ascending: false }),
     ]);
 
-  const canApprove = profile?.role === "admin";
+  const canApprove =
+    profile?.role === "admin" ||
+    Boolean(userId && (clients ?? []).some((client) => client.owner_user_id === userId));
 
   return (
     <div className="space-y-6">
