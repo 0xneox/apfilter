@@ -108,6 +108,7 @@ export function ReviewDecisionPanel({
             <button
               key={option}
               type="button"
+              aria-pressed={decision === option}
               onClick={() => setDecision(option)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium capitalize transition ${
                 decision === option
@@ -130,6 +131,7 @@ export function ReviewDecisionPanel({
                 <button
                   key={label.code}
                   type="button"
+                  aria-pressed={labels.includes(label.code)}
                   onClick={() => toggleLabel(label.code)}
                   className={`rounded-full border px-2.5 py-1 text-[11px] transition ${
                     labels.includes(label.code)

@@ -22,7 +22,7 @@ export function ReportBuilder({ clients, presets, searches }: ReportBuilderProps
   const [clientId, setClientId] = useState(clients[0]?.id ?? "");
   const [presetId, setPresetId] = useState(presets[0]?.id ?? "");
   const [searchId, setSearchId] = useState("");
-  const [title, setTitle] = useState("Weekly agency report");
+  const [title, setTitle] = useState("Weekly reputation report");
   const [periodStart, setPeriodStart] = useState(() => {
     const date = new Date();
     date.setUTCDate(date.getUTCDate() - 7);

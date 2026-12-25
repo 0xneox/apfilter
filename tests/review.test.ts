@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
 import {
   DISMISS_REASONS,
@@ -15,6 +16,7 @@ import {
   accountKeyFor,
   effectiveMatchDate,
   isVisibleInReviewQueue,
+  listMatches,
   matchesFilters,
   sortMatchItems,
   strongestMatchedTerm,
@@ -301,5 +303,76 @@ describe("strongest matched term (RV-8 context)", () => {
       strongestMatchedTerm([makeSignal({ detail: { matchedText: "fallback" } })]),
     ).toBe("fallback");
     expect(strongestMatchedTerm([])).toBeNull();
+  });
+});
+
+describe("review queue pagination", () => {
+  it("returns matches beyond the former 500-row cap", async () => {
+    const matches = Array.from({ length: 501 }, (_, index) =>
+      makeMatch({
+        id: `m${index + 1}`,
+        content_item_id: `v${index + 1}`,
+        created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      }),
+    );
+    const videos = matches.map((match) =>
+      makeVideo({ id: match.content_item_id, published_at: match.created_at }),
+    );
+    const searches = [makeSearch()];
+
+    function makeQuery(table: string) {
+      let rangeStart = 0;
+      let rangeEnd = matches.length - 1;
+      const query: Record<string, (...args: unknown[]) => unknown> = {};
+      query.select = () => query;
+      query.order = () => query;
+      query.eq = () => query;
+      query.gte = () => query;
+      query.or = () => query;
+      query.range = (start, end) => {
+        rangeStart = Number(start);
+        rangeEnd = Number(end);
+        return query;
+      };
+      query.in = (column, values) => {
+        const ids = values as string[];
+        if (table === "signal") return Promise.resolve({ data: [], error: null });
+        if (table === "discovered_videos") {
+          return Promise.resolve({
+            data: videos.filter((video) => ids.includes(video.id)),
+            error: null,
+          });
+        }
+        if (table === "search") {
+          return Promise.resolve({
+            data: searches.filter((search) => ids.includes(search.id)),
+            error: null,
+          });
+        }
+        throw new Error(`Unexpected table ${table}.${String(column)}`);
+      };
+      query.then = (resolve) => {
+        if (table !== "match") throw new Error(`Unexpected awaited table ${table}`);
+        return Promise.resolve({
+          data: matches.slice(rangeStart, rangeEnd + 1),
+          error: null,
+        }).then(resolve as (value: { data: MatchRow[]; error: null }) => unknown);
+      };
+      return query;
+    }
+
+    const supabase = {
+      from: (table: string) => makeQuery(table),
+    } as unknown as SupabaseClient<Database>;
+
+    const firstPage = await listMatches(supabase, { limit: 10, offset: 0 });
+    expect(firstPage.error).toBeUndefined();
+    expect(firstPage.total).toBe(501);
+    expect(firstPage.items[0]?.match.id).toBe("m501");
+    expect(firstPage.hasMore).toBe(true);
+
+    const lastPage = await listMatches(supabase, { limit: 10, offset: 500 });
+    expect(lastPage.items.map((item) => item.match.id)).toEqual(["m1"]);
+    expect(lastPage.hasMore).toBe(false);
   });
 });

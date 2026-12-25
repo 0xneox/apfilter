@@ -65,7 +65,7 @@ export function SignupForm({
         return;
       }
 
-      router.push("/console/billing");
+      router.push("/console");
       router.refresh();
     } catch (error) {
       setErrorMessage(
@@ -86,7 +86,7 @@ export function SignupForm({
             Create your account
           </h1>
           <p className="text-xs text-slate-400">
-            Start with a personal workspace, then unlock Pro Monitor ($15/month)
+            Create an agency workspace to monitor your clients
           </p>
         </div>
       </div>
@@ -128,7 +128,7 @@ export function SignupForm({
               htmlFor="fullName"
               className="mb-1.5 block text-xs font-medium text-slate-300"
             >
-              Full Name or Workspace Name
+              Your Name or Agency Name
             </label>
             <input
               id="fullName"
@@ -137,7 +137,7 @@ export function SignupForm({
               autoComplete="name"
               value={fullName}
               onChange={(event) => setFullName(event.target.value)}
-              placeholder="Alex Mercer"
+              placeholder="Priya Sharma or Acme Agency"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
             />
           </div>
@@ -210,6 +210,10 @@ export function SignupForm({
             <UserPlus className="h-4 w-4" />
             {submitting ? "Creating account..." : "Create Account"}
           </button>
+
+          <p className="text-center text-[11px] leading-5 text-slate-500">
+            Agency customers can create a workspace here. Apfilter analyst accounts are provisioned by the team and assigned to client workspaces.
+          </p>
 
           <p className="pt-2 text-center text-xs text-slate-400">
             Already have an account?{" "}

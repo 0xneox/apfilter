@@ -14,6 +14,7 @@ import {
 
 interface ScanItem {
   id: string;
+  matchId: string | null;
   platform: string;
   language: string | null;
   title: string | null;
@@ -22,6 +23,7 @@ interface ScanItem {
   isShort: boolean;
   discoveredAt: string;
   ingestionStatus: string;
+  analysisError: string | null;
   riskTier: string;
   riskLabel: string;
   category?: string | null;
@@ -36,12 +38,15 @@ interface ScanState {
   platform: string;
   searchId: string | null;
   clientId: string | null;
+  queriesAttempted: number;
   queriesExecuted: number;
   itemsFetched: number;
   newMatches: number;
   videosDiscovered: number;
   costUnits: number;
   preScreenedOutCount?: number;
+  pendingAnalysisCount: number;
+  pipelineStatus: string;
   errorMessage: string | null;
   startedAt: string | null;
   completedAt: string | null;
@@ -72,8 +77,11 @@ function riskBadgeStyle(tier: string): string {
 
 function statusBadgeStyle(status: string): string {
   switch (status) {
+    case "processing":
     case "running":
       return "border-sky-500/40 bg-sky-500/15 text-sky-200";
+    case "partial_failure":
+      return "border-amber-500/40 bg-amber-500/15 text-amber-200";
     case "completed":
       return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
     case "cancelled":
@@ -159,7 +167,14 @@ export function LiveScanView({
   }, [scan?.isRunning, refresh]);
 
   const status = scan?.status ?? initialStatus;
+  const pipelineStatus = scan?.pipelineStatus ?? status;
   const isRunning = scan?.isRunning ?? (status === "queued" || status === "running");
+  const isQueued = status === "queued";
+  const isProcessing = pipelineStatus === "processing";
+  const queuedMs = scan ? Date.now() - new Date(scan.createdAt).getTime() : 0;
+  // A scan that has sat queued for a while usually means nothing is draining the
+  // queue — no `npm run worker` locally, or no queue cron in production.
+  const queuedLooksStuck = (isQueued || isProcessing) && queuedMs > 90_000;
   const searchId = scan?.searchId ?? null;
 
   const exportBase = "/api/export";
@@ -184,7 +199,7 @@ export function LiveScanView({
             <h1 className="text-2xl font-semibold text-white">Live scan</h1>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium capitalize ${statusBadgeStyle(
-                status,
+                pipelineStatus,
               )}`}
             >
               {isRunning ? (
@@ -192,13 +207,23 @@ export function LiveScanView({
               ) : (
                 <span className="h-1.5 w-1.5 rounded-full bg-current" />
               )}
-              {status}
+              {pipelineStatus}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-400">
-            {isRunning
-              ? "Running in the background — results arrive newest-first."
-              : "Scan finished. The report below covers everything this search found."}
+            {status === "failed"
+              ? "The scan failed before returning usable results. See the error details below."
+              : status === "partial_failure"
+                ? "Some provider queries failed. Successful results and errors are shown below."
+                : isProcessing
+                  ? `Search finished; analyzing ${scan?.pendingAnalysisCount ?? 0} discovered video(s).`
+                  : isQueued
+              ? "Queued — waiting for the background worker to pick this up."
+              : isRunning
+                ? "Running in the background — results arrive newest-first."
+                : status === "cancelled"
+                  ? "This scan was cancelled."
+                  : "Search and analysis are complete."}
           </p>
         </div>
 
@@ -240,11 +265,49 @@ export function LiveScanView({
         </div>
       )}
 
+      {(isQueued || isProcessing) && (
+        <div
+          className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${
+            queuedLooksStuck
+              ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+              : "border-sky-500/30 bg-sky-500/10 text-sky-200"
+          }`}
+        >
+          {queuedLooksStuck ? (
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          ) : (
+            <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin" />
+          )}
+          <div>
+            <p className="font-medium">
+              {queuedLooksStuck
+                ? isProcessing
+                  ? "Analysis is still pending — the background worker may not be running"
+                  : "Still queued — the background worker may not be running"
+                : isProcessing
+                  ? "Search complete — waiting for analysis jobs to finish"
+                  : "Queued — waiting for the background worker"}
+            </p>
+            <p className="mt-0.5 text-xs opacity-80">
+              {queuedLooksStuck
+                ? isProcessing
+                  ? 'Discovered videos are waiting for downstream analysis. Locally, check "npm run worker"; in production, check that the queue worker is running.'
+                  : 'No worker has picked this scan up yet. Locally, run "npm run worker" in a second terminal; in production, make sure the queue cron (/api/cron/queue) is deployed.'
+                : isProcessing
+                  ? "The worker is extracting and analyzing discovered videos. Results will continue to update here."
+                  : "A background worker starts scans a few seconds after they are queued. Results appear here as they arrive."}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { label: "New matches", value: scan?.newMatches ?? 0 },
+          { label: "Matches created", value: scan?.newMatches ?? 0 },
+          { label: "New videos", value: scan?.videosDiscovered ?? 0 },
           { label: "Items fetched", value: scan?.itemsFetched ?? 0 },
-          { label: "Queries run", value: scan?.queriesExecuted ?? 0 },
+          { label: "Queries attempted", value: scan?.queriesAttempted ?? 0 },
+          { label: "Queries succeeded", value: scan?.queriesExecuted ?? 0 },
           { label: "Cost units", value: scan?.costUnits ?? 0 },
         ].map((metric) => (
           <div
@@ -306,13 +369,23 @@ export function LiveScanView({
             <p className="text-sm font-medium text-white">
               {isRunning
                 ? "Scanning for matches…"
+                : status === "failed"
+                  ? "Scan failed"
+                  : status === "partial_failure"
+                    ? "Some scan queries failed"
                 : totalFilteredOut > 0
                   ? "No adverse matches found (normal/unrelated videos filtered)"
                   : "No matches found"}
             </p>
             <p className="max-w-md text-xs text-slate-400">
               {isRunning
-                ? "New results will appear here as the background worker stores them."
+                ? isProcessing
+                  ? "New analysis results will appear here as the background worker completes the pipeline."
+                  : "New results will appear here as the background worker stores them."
+                : status === "failed"
+                  ? scan?.errorMessage ?? "The provider did not return results. Check provider configuration and permissions."
+                  : status === "partial_failure"
+                    ? scan?.errorMessage ?? "Some provider queries failed; see the error details above."
                 : totalFilteredOut > 0
                   ? "Sarvam AI screened the fetched videos and found only normal or unrelated content."
                   : "This search returned nothing. Check the platform strip on the dashboard — a paused source is not the same as \u201cnothing found\u201d."}
@@ -325,7 +398,7 @@ export function LiveScanView({
                 <tr>
                   <th className="px-5 py-3 font-medium">Title</th>
                   <th className="px-5 py-3 font-medium">Platform</th>
-                  <th className="px-5 py-3 font-medium">Language</th>
+                  <th className="px-5 py-3 font-medium">Provider language</th>
                   <th className="px-5 py-3 font-medium">Risk</th>
                   <th className="px-5 py-3 font-medium">Found</th>
                 </tr>
@@ -348,9 +421,22 @@ export function LiveScanView({
                           {item.channelName}
                         </div>
                       )}
+                      {item.analysisError && (
+                        <p className="mt-1 text-[10px] text-rose-300">
+                          Analysis error: {item.analysisError}
+                        </p>
+                      )}
+                      {item.matchId && (
+                        <Link
+                          href={`/console/review/${item.matchId}`}
+                          className="mt-1 inline-block text-[10px] font-medium text-sky-400 hover:text-sky-300"
+                        >
+                          Review internally →
+                        </Link>
+                      )}
                     </td>
                     <td className="px-5 py-3 capitalize text-slate-300">{item.platform}</td>
-                    <td className="px-5 py-3 text-slate-300">{item.language ?? "auto"}</td>
+                    <td className="px-5 py-3 text-slate-300">{item.language ?? "Not provided"}</td>
                     <td className="px-5 py-3">
                       <span
                         className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-medium ${riskBadgeStyle(

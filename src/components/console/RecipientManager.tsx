@@ -27,11 +27,13 @@ export function RecipientManager({ clients, recipients }: RecipientManagerProps)
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
   async function start() {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setWarning(null);
     try {
       const response = await fetch("/api/report-recipients", {
         method: "POST",
@@ -52,7 +54,8 @@ export function RecipientManager({ clients, recipients }: RecipientManagerProps)
       };
       if (!response.ok) throw new Error(payload.error ?? "Failed to start verification.");
       setPendingId(payload.recipient?.id ?? null);
-      setMessage(payload.warning ?? "Verification code sent.");
+      setWarning(payload.warning ?? null);
+      setMessage(payload.warning ? null : "Verification code sent.");
       if (payload.developmentCode) setCode(payload.developmentCode);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start verification.");
@@ -93,16 +96,17 @@ export function RecipientManager({ clients, recipients }: RecipientManagerProps)
       </div>
       {error && <div className="mt-3 text-xs text-rose-300">{error}</div>}
       {message && <div className="mt-3 text-xs text-emerald-300">{message}</div>}
+      {warning && <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200">{warning}</div>}
       <div className="mt-4 grid gap-3 md:grid-cols-4">
-        <select value={clientId} onChange={(e) => setClientId(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white">
+        <select aria-label="Workspace" value={clientId} onChange={(e) => setClientId(e.target.value)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white">
           {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
         </select>
-        <select value={method} onChange={(e) => setMethod(e.target.value as "email" | "mobile")} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white">
+        <select aria-label="Verification method" value={method} onChange={(e) => setMethod(e.target.value as "email" | "mobile")} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white">
           <option value="email">Email</option>
           <option value="mobile">Mobile</option>
         </select>
-        <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder={method === "email" ? "name@agency.gov.in" : "+919999999999"} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" />
-        <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display name" className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" />
+        <input aria-label="Recipient email or mobile number" value={address} onChange={(e) => setAddress(e.target.value)} placeholder={method === "email" ? "name@example.com" : "+91 99999 99999"} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" />
+        <input aria-label="Display name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display name" className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" />
       </div>
       <button type="button" disabled={busy || !clientId || !address} onClick={start} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-200 disabled:opacity-60">
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}

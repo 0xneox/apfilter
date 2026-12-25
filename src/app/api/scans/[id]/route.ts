@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { getApiActor } from "@/lib/api/guard";
 import { createLogger } from "@/lib/logger";
+import {
+  readDiagnosticNumber,
+  readQueryAttemptCount,
+} from "@/modules/discovery/diagnostics";
 import { ADVERSE_CATEGORIES } from "@/modules/classification/prompts";
 import {
   computeSeverityTier,
@@ -10,14 +14,6 @@ import type { ContentCategory } from "@/modules/providers/types";
 
 const logger = createLogger("api-scan-state");
 const ADVERSE_SET = new Set<string>(ADVERSE_CATEGORIES);
-
-function readDiagnosticNumber(diagnostics: unknown, key: string): number {
-  if (!diagnostics || typeof diagnostics !== "object" || Array.isArray(diagnostics)) {
-    return 0;
-  }
-  const value = (diagnostics as Record<string, unknown>)[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
 
 /**
  * Screen B2: poll one scan run's progress and its newest results. Items arrive
@@ -38,7 +34,7 @@ export async function GET(
     const { data: scan, error } = await actor.supabase
       .from("scan_runs")
       .select(
-        "id, status, platform, search_id, client_id, queries_executed, items_fetched, new_matches, videos_discovered, cost_units, diagnostics, error_message, started_at, completed_at, created_at",
+        "id, status, platform, search_id, client_id, queries_executed, items_fetched, videos_discovered, cost_units, diagnostics, error_message, started_at, completed_at, created_at",
       )
       .eq("id", id)
       .maybeSingle();
@@ -47,34 +43,54 @@ export async function GET(
       return NextResponse.json({ error: "Scan not found" }, { status: 404 });
     }
 
-    const { data: videos } = await actor.supabase
+    const { data: videos, error: videosError } = await actor.supabase
       .from("discovered_videos")
       .select(
-        "id, platform, language, title, canonical_url, channel_name, is_short, discovered_at, ingestion_status",
+        "id, platform, language, title, canonical_url, channel_name, is_short, discovered_at, ingestion_status, last_error",
       )
       .eq("scan_run_id", id)
       .order("discovered_at", { ascending: false })
       .limit(100);
+    if (videosError) throw new Error(videosError.message);
+
+    const pendingRes = await actor.supabase
+      .from("discovered_videos")
+      .select("id", { count: "exact", head: true })
+      .eq("scan_run_id", id)
+      .in("ingestion_status", ["discovered", "extracting", "extracted", "analyzing"]);
+    if (pendingRes.error) throw new Error(pendingRes.error.message);
+    const pendingAnalysisCount = pendingRes.count ?? 0;
+
+    const matchCountRes = await actor.supabase
+      .from("match")
+      .select("id", { count: "exact", head: true })
+      .eq("scan_run_id", id);
+    if (matchCountRes.error) throw new Error(matchCountRes.error.message);
 
     const videoIds = (videos ?? []).map((video) => video.id);
     const analysisByVideo = new Map<
       string,
       { category: ContentCategory; isAboutTarget: boolean; summary: string }
     >();
-    const matchByVideo = new Set<string>();
+    const matchByVideo = new Map<string, string>();
 
     if (videoIds.length > 0) {
+      let matchQuery = actor.supabase
+        .from("match")
+        .select("id, content_item_id, created_at")
+        .in("content_item_id", videoIds)
+        .order("created_at", { ascending: false });
+      if (scan.search_id) matchQuery = matchQuery.eq("search_id", scan.search_id);
       const [analysesRes, matchesRes] = await Promise.all([
         actor.supabase
           .from("analyses")
           .select("video_id, category, is_about_target, summary, created_at")
           .in("video_id", videoIds)
           .order("created_at", { ascending: false }),
-        actor.supabase
-          .from("match")
-          .select("content_item_id")
-          .in("content_item_id", videoIds),
+        matchQuery,
       ]);
+      if (analysesRes.error) throw new Error(analysesRes.error.message);
+      if (matchesRes.error) throw new Error(matchesRes.error.message);
 
       for (const analysis of analysesRes.data ?? []) {
         if (analysis.category && !analysisByVideo.has(analysis.video_id)) {
@@ -86,7 +102,9 @@ export async function GET(
         }
       }
       for (const m of matchesRes.data ?? []) {
-        matchByVideo.add(m.content_item_id);
+        if (!matchByVideo.has(m.content_item_id)) {
+          matchByVideo.set(m.content_item_id, m.id);
+        }
       }
     }
 
@@ -94,7 +112,8 @@ export async function GET(
       const analysis = analysisByVideo.get(video.id) ?? null;
       const category = analysis?.category ?? null;
       const riskTier = computeSeverityTier(category);
-      const hasMatch = matchByVideo.has(video.id);
+      const matchId = matchByVideo.get(video.id) ?? null;
+      const hasMatch = Boolean(matchId);
       const isFilteredOut = Boolean(
         analysis &&
           (!analysis.isAboutTarget ||
@@ -105,6 +124,7 @@ export async function GET(
 
       return {
         id: video.id,
+        matchId,
         platform: video.platform,
         language: video.language,
         title: video.title,
@@ -114,13 +134,16 @@ export async function GET(
         discoveredAt: video.discovered_at,
         ingestionStatus: video.ingestion_status,
         riskTier,
-        riskLabel: analysis
+        riskLabel: video.ingestion_status === "failed"
+          ? "Analysis failed"
+          : analysis
           ? !analysis.isAboutTarget
             ? "Unrelated (Filtered)"
             : category === "NEUTRAL" || category === "POSITIVE"
               ? `Normal / ${category}`
               : formatSeverityTierLabel(riskTier)
           : "Pending analysis",
+        analysisError: video.last_error,
         category,
         isAboutTarget: analysis?.isAboutTarget ?? null,
         summary: analysis?.summary ?? null,
@@ -151,17 +174,26 @@ export async function GET(
           platform: scan.platform,
           searchId: scan.search_id,
           clientId: scan.client_id,
+          queriesAttempted: readQueryAttemptCount(scan.diagnostics, scan.queries_executed),
           queriesExecuted: scan.queries_executed,
           itemsFetched: scan.items_fetched,
-          newMatches: scan.new_matches,
+          newMatches: matchCountRes.count ?? 0,
           videosDiscovered: scan.videos_discovered,
           costUnits: scan.cost_units,
           preScreenedOutCount,
+          pendingAnalysisCount,
+          pipelineStatus:
+            pendingAnalysisCount > 0 && !["queued", "running"].includes(scan.status)
+              ? "processing"
+              : scan.status,
           errorMessage: scan.error_message,
           startedAt: scan.started_at,
           completedAt: scan.completed_at,
           createdAt: scan.created_at,
-          isRunning: scan.status === "queued" || scan.status === "running",
+          isRunning:
+            scan.status === "queued" ||
+            scan.status === "running" ||
+            pendingAnalysisCount > 0,
         },
         items,
       },

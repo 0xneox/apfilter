@@ -150,17 +150,25 @@ export interface ScanExecutionSummary {
   scanRunId: string;
   platform: SourcePlatform;
   status: "completed" | "partial_failure" | "failed" | "cancelled";
+  queriesAttempted: number;
   queriesExecuted: number;
   /** Candidates fetched from the platform before de-duplication (SN-3). */
   itemsFetched: number;
   /** Newly stored content items (SN-3). */
-  newMatches: number;
   videosDiscovered: number;
   duplicatesSkipped: number;
   /** API units / cost consumed (SN-3). */
   costUnits: number;
   quotaUnitsUsed: number;
   errors: Array<{ query: string; message: string }>;
+}
+
+export function discoveryRunStatus(
+  successfulQueries: number,
+  failedQueries: number,
+): "completed" | "partial_failure" | "failed" {
+  if (failedQueries === 0) return "completed";
+  return successfulQueries > 0 ? "partial_failure" : "failed";
 }
 
 function sleep(ms: number): Promise<void> {
@@ -409,9 +417,9 @@ export async function runDiscoveryScan(options: {
       scanRunId,
       platform: options.platform,
       status: "cancelled",
+      queriesAttempted: 0,
       queriesExecuted: 0,
       itemsFetched: 0,
-      newMatches: 0,
       videosDiscovered: 0,
       duplicatesSkipped: 0,
       costUnits: 0,
@@ -452,9 +460,9 @@ export async function runDiscoveryScan(options: {
         scanRunId,
         platform: options.platform,
         status: "failed",
+        queriesAttempted: 0,
         queriesExecuted: 0,
         itemsFetched: 0,
-        newMatches: 0,
         videosDiscovered: 0,
         duplicatesSkipped: 0,
         costUnits: 0,
@@ -477,9 +485,9 @@ export async function runDiscoveryScan(options: {
       scanRunId,
       platform: options.platform,
       status: "failed",
+      queriesAttempted: 0,
       queriesExecuted: 0,
       itemsFetched: 0,
-      newMatches: 0,
       videosDiscovered: 0,
       duplicatesSkipped: 0,
       costUnits: 0,
@@ -515,9 +523,9 @@ export async function runDiscoveryScan(options: {
       scanRunId,
       platform: options.platform,
       status: "failed",
+      queriesAttempted: 0,
       queriesExecuted: 0,
       itemsFetched: 0,
-      newMatches: 0,
       videosDiscovered: 0,
       duplicatesSkipped: 0,
       costUnits: 0,
@@ -578,9 +586,10 @@ export async function runDiscoveryScan(options: {
     resolveRateLimitPerMinute(platform === options.platform ? connectorConfig : null),
   );
 
+  let queriesAttempted = 0;
   let queriesExecuted = 0;
   let itemsFetched = 0;
-  let newMatches = 0;
+  let videosDiscovered = 0;
   let duplicatesSkipped = 0;
   let filteredIrrelevantCount = 0;
   let filteredNormalCount = 0;
@@ -609,6 +618,7 @@ export async function runDiscoveryScan(options: {
       // Throttle to the platform's per-minute allowance (SN-2).
       await acquireConnectorSlot(limiter, options.platform);
 
+      queriesAttempted += 1;
       const searchResult = await connector.searchPosts({
         query: plannedQuery.text,
         platform: options.platform,
@@ -694,9 +704,9 @@ export async function runDiscoveryScan(options: {
           clientId,
           scanRunId,
         });
-        if (extractionJob) await enqueueJob(admin, extractionJob);
         if (saved.inserted) {
-          newMatches += 1;
+          if (extractionJob) await enqueueJob(admin, extractionJob);
+          videosDiscovered += 1;
         } else {
           duplicatesSkipped += 1;
         }
@@ -720,21 +730,15 @@ export async function runDiscoveryScan(options: {
     }
   }
 
-  const finalStatus: ScanExecutionSummary["status"] =
-    errors.length === 0
-      ? "completed"
-      : errors.length < Math.max(queriesExecuted, 1)
-        ? "partial_failure"
-        : "failed";
+  const finalStatus = discoveryRunStatus(queriesExecuted, errors.length);
 
   await admin
     .from("scan_runs")
     .update({
       status: finalStatus,
       queries_executed: queriesExecuted,
-      videos_discovered: newMatches,
+      videos_discovered: videosDiscovered,
       items_fetched: itemsFetched,
-      new_matches: newMatches,
       cost_units: quotaUnitsUsed,
       error_message:
         errors.length > 0 ? errors.map((e) => `${e.query}: ${e.message}`).join(" | ") : null,
@@ -746,6 +750,8 @@ export async function runDiscoveryScan(options: {
         filteredByExclusionCount,
         quotaUnitsUsed,
         order: effectiveOrder,
+        queriesAttempted,
+        queriesExecuted,
         errors,
       } as Json,
       completed_at: new Date().toISOString(),
@@ -775,10 +781,10 @@ export async function runDiscoveryScan(options: {
     scanRunId,
     platform: options.platform,
     status: finalStatus,
+    queriesAttempted,
     queriesExecuted,
     itemsFetched,
-    newMatches,
-    videosDiscovered: newMatches,
+    videosDiscovered,
     duplicatesSkipped,
     costUnits: quotaUnitsUsed,
     quotaUnitsUsed,

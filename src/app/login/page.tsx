@@ -20,7 +20,7 @@ export default async function LoginPage({
         nextPath={params.next}
       />
       <p className="mt-6 text-center text-xs text-slate-500">
-        Access restricted to authorized operators via Supabase Auth.
+        Agency customers and provisioned Apfilter analysts sign in here.
       </p>
     </main>
   );

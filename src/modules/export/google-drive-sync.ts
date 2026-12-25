@@ -530,7 +530,7 @@ export async function syncOrmTrackerToGoogleDrive(options: {
   const tabNames = [
     "Overall Report",
     "Scanning",
-    "PAF Submission",
+    "Manual Submissions",
     "360 Scan",
     "Repeat Channels",
     "Official Channel",
@@ -671,7 +671,7 @@ export async function syncOrmTrackerToGoogleDrive(options: {
     values: scanningToAppend,
   });
 
-  // Incremental upsert for PAF Submission
+  // Incremental upsert for manual submissions
   const pafHeaders = [
     "Links",
     "Platform",
@@ -685,15 +685,15 @@ export async function syncOrmTrackerToGoogleDrive(options: {
     "AI Category",
     "AI Summary",
   ];
-  const existingPaf = await readSheetValues(token, spreadsheetId, "PAF Submission");
+  const existingPaf = await readSheetValues(token, spreadsheetId, "Manual Submissions");
   if (existingPaf.length === 0) {
     await writeRangeValues({
       token,
       spreadsheetId,
-      range: "'PAF Submission'!A1:K1",
+      range: "'Manual Submissions'!A1:K1",
       values: [pafHeaders],
     });
-    const sid = sheetIds.get("PAF Submission");
+    const sid = sheetIds.get("Manual Submissions");
     if (typeof sid === "number") {
       await styleHeaderBlue({ token, spreadsheetId, sheetId: sid, columnCount: pafHeaders.length });
     }
@@ -721,7 +721,7 @@ export async function syncOrmTrackerToGoogleDrive(options: {
   await appendSheetValues({
     token,
     spreadsheetId,
-    tabName: "PAF Submission",
+    tabName: "Manual Submissions",
     values: pafToAppend,
   });
 
@@ -849,6 +849,6 @@ export async function syncOrmTrackerToGoogleDrive(options: {
       scanning: existingScanningLinks.size,
       pafSubmission: existingPafLinks.size,
     },
-    message: `Synced to Google Sheets (+${overallToAppend.length} Overall Report, +${scanningToAppend.length} Scanning, +${pafToAppend.length} PAF Submission).`,
+    message: `Synced to Google Sheets (+${overallToAppend.length} Overall Report, +${scanningToAppend.length} Scanning, +${pafToAppend.length} Manual Submissions).`,
   };
 }

@@ -1,4 +1,5 @@
 import { getApiActor } from "@/lib/api/guard";
+import { getServerEnv } from "@/lib/env";
 import { BillingDashboard } from "@/components/console/BillingDashboard";
 import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
 import { TOKEN_COSTS } from "@/modules/billing/pricing";
@@ -23,6 +24,8 @@ export default async function BillingPage() {
     getTokenAccountAndLedger(actor.supabase, actor.primaryClientId, 30),
   ]);
 
+  const billingMode = getServerEnv().PAF_BILLING_MODE;
+
   return (
     <div className="space-y-8">
       <div className="border-b border-slate-800 pb-6">
@@ -43,6 +46,7 @@ export default async function BillingPage() {
         initialEntitlements={entitlements}
         initialLedger={usage.ledger}
         tokenCosts={TOKEN_COSTS}
+        billingMode={billingMode}
       />
     </div>
   );

@@ -82,7 +82,12 @@ async function runJob(
   try {
     const result = await handler({ supabase, job });
     await completeJob(supabase, job.id, result ? { ...result } : {});
-    logger.info("Job completed", { jobId: job.id, queue: job.queue, jobType: job.job_type });
+    logger.info("Job completed", {
+      jobId: job.id,
+      queue: job.queue,
+      jobType: job.job_type,
+      note: result?.note ?? null,
+    });
     return "done";
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";

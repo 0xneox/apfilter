@@ -83,6 +83,7 @@ export function filterAndEnrichDiscoveries(options: {
   evidence: EvidenceRow[];
   claims: ClaimRow[];
   reviews: ReviewRow[];
+  matchStatusesByVideo?: ReadonlyMap<string, readonly string[]>;
   filters: DiscoveryFilterOptions;
   officialChannelTargetIds?: ReadonlySet<string>;
 }): EnrichedDiscoveryItem[] {
@@ -196,8 +197,16 @@ export function filterAndEnrichDiscoveries(options: {
       }
     }
 
-    if (options.filters.excludeDismissed && latestReview?.decision === "DISMISSED") {
-      continue;
+    if (options.filters.excludeDismissed) {
+      const matchStatuses = options.matchStatusesByVideo?.get(video.id) ?? [];
+      const allMatchesDismissed = matchStatuses.length > 0 &&
+        matchStatuses.every((status) => status === "dismissed");
+      if (
+        allMatchesDismissed ||
+        (matchStatuses.length === 0 && latestReview?.decision === "DISMISSED")
+      ) {
+        continue;
+      }
     }
 
     if (normalizedSearch) {
@@ -440,6 +449,21 @@ export async function queryFilteredDiscoveries(
       return data ?? [];
     }),
   ]);
+  const matchRows: Array<{ content_item_id: string; status: string }> = [];
+  for (let offset = 0; offset < videoIds.length; offset += 200) {
+    const { data, error } = await supabase
+      .from("match")
+      .select("content_item_id, status")
+      .in("content_item_id", videoIds.slice(offset, offset + 200));
+    if (error) return { items: [], error: error.message };
+    matchRows.push(...(data ?? []));
+  }
+  const matchStatusesByVideo = new Map<string, string[]>();
+  for (const match of matchRows) {
+    const statuses = matchStatusesByVideo.get(match.content_item_id) ?? [];
+    statuses.push(match.status);
+    matchStatusesByVideo.set(match.content_item_id, statuses);
+  }
 
   const items = filterAndEnrichDiscoveries({
     videos,
@@ -447,6 +471,7 @@ export async function queryFilteredDiscoveries(
     evidence,
     claims,
     reviews,
+    matchStatusesByVideo,
     filters: options,
     officialChannelTargetIds,
   });

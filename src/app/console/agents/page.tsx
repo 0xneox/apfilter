@@ -1,4 +1,4 @@
-import { getApiActor } from "@/lib/api/guard";
+import { canManagePrimaryWorkspace, getApiActor } from "@/lib/api/guard";
 import { AgentsConsole } from "@/components/console/AgentsConsole";
 import { listAgents } from "@/modules/agents/service";
 import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
@@ -11,6 +11,16 @@ export default async function AgentsPage() {
     return (
       <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-xs text-slate-400">
         Unable to load workspace agents.
+      </div>
+    );
+  }
+  if (!(await canManagePrimaryWorkspace(actor))) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center">
+        <h1 className="text-sm font-semibold text-white">Agent management is for workspace owners</h1>
+        <p className="mt-2 text-xs text-slate-400">
+          Your analyst account can review alerts and discoveries in assigned client workspaces.
+        </p>
       </div>
     );
   }

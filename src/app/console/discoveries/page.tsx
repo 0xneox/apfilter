@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { canManagePrimaryWorkspace, getApiActor } from "@/lib/api/guard";
 import {
   AlertTriangle,
   Download,
@@ -9,10 +10,10 @@ import {
 import {
   formatSeverityTierLabel,
   SeverityTierValues,
-  type SeverityFilter,
   type SeverityTier,
 } from "@/modules/classification/severity";
 import type { DiscoveryStatusFilter } from "@/modules/discovery/queries";
+import { resolveDiscoveryFeedFilters } from "@/modules/discovery/filter-state";
 import {
   searchDiscoveries,
   type SearchMode,
@@ -66,11 +67,16 @@ export default async function DiscoveriesPage({
     status?: string;
     mode?: string;
     adverseOnly?: string;
+    _adverseOnly?: string;
     includeOfficial?: string;
     q?: string;
   }>;
 }) {
   const params = await searchParams;
+  const actor = await getApiActor();
+  const canManageWorkspace = actor
+    ? await canManagePrimaryWorkspace(actor)
+    : false;
   const platform: SourcePlatform | "all" =
     params.platform && SourcePlatformSchema.safeParse(params.platform).success
       ? (params.platform as SourcePlatform)
@@ -90,32 +96,18 @@ export default async function DiscoveriesPage({
     params.status && validStatuses.has(params.status)
       ? (params.status as DiscoveryStatusFilter)
       : "all";
-  const explicitlyWantsNonAdverse =
-    params.severity === "all" ||
-    params.severity === "NON_ADVERSE" ||
-    params.category === "NEUTRAL" ||
-    params.category === "POSITIVE" ||
-    params.category === "UNCERTAIN" ||
-    params.adverseOnly === "false";
   // Default Intelligence Feed to actionable defamation + critical commentary,
   // hiding normal/unrelated videos even when searching by keyword or platform.
-  const severity: SeverityFilter =
-    params.severity && validSeverities.has(params.severity)
-      ? (params.severity as SeverityFilter)
-      : explicitlyWantsNonAdverse
-        ? "all"
-        : "high_risk_and_criticism";
+  const { severity, adverseOnly, aboutTargetOnly } = resolveDiscoveryFeedFilters({
+    status,
+    requestedSeverity: params.severity,
+    category,
+    adverseOnlyValue: params.adverseOnly,
+    uncheckedAdverseOnlyValue: params._adverseOnly,
+    validSeverities,
+  });
   const mode: SearchMode =
     params.mode === "semantic" || params.mode === "hybrid" ? params.mode : "keyword";
-  const adverseOnly =
-    !explicitlyWantsNonAdverse &&
-    (params.adverseOnly === "true" ||
-      severity === "high_and_teasing" ||
-      severity === "high_risk_and_criticism" ||
-      severity === "HIGH_RISK_DEFAMATION" ||
-      severity === "TEASING_HARASSMENT" ||
-      category !== "all");
-  const aboutTargetOnly = !explicitlyWantsNonAdverse;
   const includeOfficial = params.includeOfficial === "true";
   const query = params.q?.trim() ?? "";
 
@@ -137,6 +129,9 @@ export default async function DiscoveriesPage({
   if (platform !== "all") exportQuery.set("platform", platform);
   if (category !== "all") exportQuery.set("category", category);
   if (severity !== "all") exportQuery.set("severity", severity);
+  if (status !== "all") exportQuery.set("status", status);
+  if (includeOfficial) exportQuery.set("includeOfficial", "true");
+  exportQuery.set("mode", mode);
   if (adverseOnly) exportQuery.set("adverseOnly", "true");
   if (query) exportQuery.set("q", query);
   const exportQuerySuffix = exportQuery.toString()
@@ -160,11 +155,11 @@ export default async function DiscoveriesPage({
 
         <div className="flex flex-wrap gap-2">
           <a
-            href="/api/export?format=orm"
+            href={`/api/export?format=orm${exportQuerySuffix}`}
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
           >
             <Download className="h-3.5 w-3.5" />
-            ORM Tracker (.xlsx)
+            Tracking Report (.xlsx)
           </a>
           <a
             href={`/api/export?format=csv${exportQuerySuffix}`}
@@ -285,6 +280,7 @@ export default async function DiscoveriesPage({
         </div>
 
         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200">
+          <input type="hidden" name="_adverseOnly" value="false" />
           <input
             type="checkbox"
             name="adverseOnly"
@@ -332,7 +328,13 @@ export default async function DiscoveriesPage({
             No matching videos found
           </h2>
           <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
-            Run a YouTube/Instagram scan or submit a direct Reel/YouTube URL from the Overview page, or adjust your filter criteria.
+            {canManageWorkspace ? (
+              <>
+                Start a scan from <Link href="/console/scans/new" className="text-sky-400 hover:text-sky-300">New scan</Link>, or submit a direct URL from <Link href="/console/agents" className="text-sky-400 hover:text-sky-300">Agents</Link>. You can also adjust the active filters above.
+              </>
+            ) : (
+              <>You can adjust the active filters or check the <Link href="/console/alerts" className="text-sky-400 hover:text-sky-300">Alerts inbox</Link> for findings that need review.</>
+            )}
           </p>
         </div>
       ) : (

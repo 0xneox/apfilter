@@ -182,6 +182,24 @@ export function collectTerms(node: BooleanQueryNode): string[] {
   return [...found];
 }
 
+/** Terms that participate in positive matching; negated terms are exclusions. */
+export function collectPositiveTerms(node: BooleanQueryNode): string[] {
+  const found = new Set<string>();
+  const walk = (current: BooleanQueryNode): void => {
+    switch (current.type) {
+      case "term":
+        found.add(current.value);
+        break;
+      case "not":
+        break;
+      default:
+        current.children.forEach(walk);
+    }
+  };
+  walk(node);
+  return [...found];
+}
+
 /**
  * Evaluate an AST against normalized (lower-cased) text. `NOT` is evaluated as
  * "text does not contain the term"; this is the matcher's first-pass gate.

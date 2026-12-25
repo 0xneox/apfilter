@@ -17,7 +17,7 @@ interface YouTubeSearchResponse {
   items?: Array<{
     id?: { videoId?: string };
   }>;
-  error?: { message?: string; code?: number };
+  error?: YouTubeApiError;
 }
 
 interface YouTubeVideosResponse {
@@ -42,7 +42,13 @@ interface YouTubeVideosResponse {
       commentCount?: string;
     };
   }>;
-  error?: { message?: string; code?: number };
+  error?: YouTubeApiError;
+}
+
+interface YouTubeApiError {
+  message?: string;
+  code?: number;
+  errors?: Array<{ reason?: string }>;
 }
 
 interface YouTubeChannelsResponse {
@@ -57,6 +63,24 @@ interface YouTubeChannelsResponse {
       viewCount?: string;
     };
   }>;
+}
+
+function apiErrorMessage(
+  operation: string,
+  status: number,
+  error?: YouTubeApiError,
+): string {
+  const reason = error?.errors?.[0]?.reason;
+  if (reason === "quotaExceeded" || reason === "dailyLimitExceeded") {
+    return `YouTube ${operation} quota is exhausted: ${error?.message ?? "daily API quota exceeded."}`;
+  }
+  if (reason === "accessNotConfigured") {
+    return `YouTube ${operation} is not enabled for this Google Cloud project. Enable YouTube Data API v3 and try again.`;
+  }
+  if (status === 403) {
+    return `YouTube ${operation} was denied (HTTP 403): ${error?.message ?? "permission denied."} Check that YouTube Data API v3 is enabled and the API key restrictions allow this server.`;
+  }
+  return error?.message ?? `YouTube ${operation} returned HTTP ${status}`;
 }
 
 export class YouTubeDiscoveryProvider implements DiscoveryProvider {
@@ -79,7 +103,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
       configured,
       ready: configured,
       details: configured
-        ? "YOUTUBE_DATA_API_KEY is configured."
+        ? "API key is present; live YouTube API permission is verified only by a successful scan."
         : "Missing YOUTUBE_DATA_API_KEY.",
     };
   }
@@ -119,7 +143,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
 
       if (!searchResponse.ok || searchJson.error) {
         throw new AppError(
-          searchJson.error?.message ?? `YouTube search API returned HTTP ${searchResponse.status}`,
+          apiErrorMessage("Search API", searchResponse.status, searchJson.error),
           {
             code: "YOUTUBE_API_ERROR",
             statusCode: searchResponse.status,
@@ -275,7 +299,7 @@ export class YouTubeDiscoveryProvider implements DiscoveryProvider {
 
     if (!response.ok || json.error) {
       throw new AppError(
-        json.error?.message ?? `YouTube videos API returned HTTP ${response.status}`,
+        apiErrorMessage("Videos API", response.status, json.error),
         {
           code: "YOUTUBE_API_ERROR",
           statusCode: response.status,

@@ -25,6 +25,7 @@ import { buildEvidencePackArchive, sha256Hex, type PackedEvidenceFile } from "./
 import {
   EVIDENCE_PACK_BUCKET,
   type EvidenceCaptureContext,
+  type EvidenceAnalysisSnapshot,
   type EvidenceFileRecord,
   type EvidencePostMetadata,
 } from "./types";
@@ -70,7 +71,7 @@ export async function captureEvidenceForMatch(
   const { matchId, capturedBy } = input;
 
   // ---- 1. Load the match + its content + signals + latest decision -------
-  const { match, video, signals, decision } = await loadMatchContext(supabase, matchId);
+  const { match, video, signals, decision, analysis } = await loadMatchContext(supabase, matchId);
   if (!match || !video) {
     throw new AppError(`Match ${matchId} or its content item was not found.`, {
       code: "EVIDENCE_MATCH_NOT_FOUND",
@@ -93,6 +94,7 @@ export async function captureEvidenceForMatch(
     platform: video.platform,
     contentUrl: video.canonical_url,
     post: buildPostMetadata(video),
+    analysis,
     signals: signals.map((s) => ({
       signalType: s.signal_type,
       strength: Number(s.strength),
@@ -218,8 +220,14 @@ export async function captureEvidenceForMatch(
 async function loadMatchContext(
   supabase: SupabaseClient<Database>,
   matchId: string,
-): Promise<{ match: MatchRow | null; video: VideoRow | null; signals: SignalRow[]; decision: DecisionRow | null }> {
-  const [{ data: match }, { data: signals }, { data: decisions }] = await Promise.all([
+): Promise<{
+  match: MatchRow | null;
+  video: VideoRow | null;
+  signals: SignalRow[];
+  decision: DecisionRow | null;
+  analysis: EvidenceAnalysisSnapshot | null;
+}> {
+  const [matchRes, signalsRes, decisionsRes] = await Promise.all([
     supabase.from("match").select("*").eq("id", matchId).maybeSingle(),
     supabase.from("signal").select("*").eq("match_id", matchId),
     supabase
@@ -229,22 +237,132 @@ async function loadMatchContext(
       .order("created_at", { ascending: false })
       .limit(1),
   ]);
+  const loadError = matchRes.error ?? signalsRes.error ?? decisionsRes.error;
+  if (loadError) {
+    throw new AppError(`Failed to load evidence context: ${loadError.message}`, {
+      code: "EVIDENCE_CONTEXT_LOAD_ERROR",
+      statusCode: 500,
+    });
+  }
+  const match = matchRes.data;
 
   let video: VideoRow | null = null;
+  let analysis: EvidenceAnalysisSnapshot | null = null;
   if (match) {
-    const { data } = await supabase
+    const videoRes = await supabase
       .from("discovered_videos")
       .select("*")
       .eq("id", match.content_item_id)
       .maybeSingle();
-    video = data ?? null;
+    if (videoRes.error) {
+      throw new AppError(`Failed to load evidence content: ${videoRes.error.message}`, {
+        code: "EVIDENCE_CONTEXT_LOAD_ERROR",
+        statusCode: 500,
+      });
+    }
+    video = videoRes.data ?? null;
+    if (video) {
+      const [analysisRes, transcriptRes] = await Promise.all([
+        supabase
+          .from("analyses")
+          .select("*")
+          .eq("video_id", video.id)
+          .order("created_at", { ascending: false })
+          .limit(1),
+        supabase
+          .from("transcripts")
+          .select("*")
+          .eq("video_id", video.id)
+          .order("created_at", { ascending: false })
+          .limit(1),
+      ]);
+      const contextError = analysisRes.error ?? transcriptRes.error;
+      if (contextError) {
+        throw new AppError(`Failed to load analysis evidence: ${contextError.message}`, {
+          code: "EVIDENCE_CONTEXT_LOAD_ERROR",
+          statusCode: 500,
+        });
+      }
+      const latestAnalysis = analysisRes.data?.[0];
+      const transcript = transcriptRes.data?.[0];
+      if (latestAnalysis) {
+        const [evidenceRes, claimsRes] = await Promise.all([
+          supabase
+            .from("evidence")
+            .select("*")
+            .eq("video_id", video.id)
+            .eq("analysis_id", latestAnalysis.id)
+            .order("timestamp_start_ms", { ascending: true }),
+          supabase
+            .from("claims")
+            .select("*")
+            .eq("video_id", video.id)
+            .eq("analysis_id", latestAnalysis.id),
+        ]);
+        const relatedContextError = evidenceRes.error ?? claimsRes.error;
+        if (relatedContextError) {
+          throw new AppError(`Failed to load analysis evidence: ${relatedContextError.message}`, {
+            code: "EVIDENCE_CONTEXT_LOAD_ERROR",
+            statusCode: 500,
+          });
+        }
+        const evidence = evidenceRes.data ?? [];
+        const claims = claimsRes.data ?? [];
+        analysis = {
+          analysisId: latestAnalysis.id,
+          analyzedAt: latestAnalysis.created_at,
+          modelProvider: latestAnalysis.model_provider,
+          modelName: latestAnalysis.model_name,
+          promptVersion: latestAnalysis.prompt_version,
+          isAboutTarget: latestAnalysis.is_about_target,
+          identityConfidence: Number(latestAnalysis.identity_confidence),
+          category: latestAnalysis.category,
+          categoryConfidence: Number(latestAnalysis.category_confidence),
+          summary: latestAnalysis.summary,
+          reasoning: latestAnalysis.reasoning,
+          isAiGenerated: latestAnalysis.is_ai_generated,
+          aiLikelihood: latestAnalysis.ai_likelihood,
+          manipulationType: latestAnalysis.manipulation_type,
+          manipulationEvidence: latestAnalysis.manipulation_evidence,
+          rawOutput: latestAnalysis.raw_output,
+          transcript: transcript
+            ? {
+                provider: transcript.provider,
+                modelName: transcript.model_name,
+                language: transcript.language,
+                confidence: transcript.confidence,
+                fullText: transcript.full_text,
+                segments: transcript.segments,
+                createdAt: transcript.created_at,
+              }
+            : null,
+          evidence: evidence.map((item) => ({
+            type: item.evidence_type,
+            excerpt: item.excerpt,
+            timestampStartMs: item.timestamp_start_ms,
+            timestampEndMs: item.timestamp_end_ms,
+            sourceUrl: item.source_url,
+            confidence: Number(item.confidence),
+          })),
+          claims: claims.map((claim) => ({
+            claimText: claim.claim_text,
+            verificationStatus: claim.verification_status,
+            supportingEvidence: claim.supporting_evidence,
+            contradictingEvidence: claim.contradicting_evidence,
+            unknowns: claim.unknowns,
+            confidence: Number(claim.confidence),
+          })),
+        };
+      }
+    }
   }
 
   return {
-    match: match ?? null,
+    match,
     video,
-    signals: signals ?? [],
-    decision: decisions?.[0] ?? null,
+    signals: signalsRes.data ?? [],
+    decision: decisionsRes.data?.[0] ?? null,
+    analysis,
   };
 }
 
@@ -418,6 +536,9 @@ function captureMetadataFile(context: EvidenceCaptureContext): CapturedFile {
     capturedBy: context.capturedBy,
     toolVersion: context.toolVersion,
     post: context.post,
+    signals: context.signals,
+    decision: context.decision,
+    analysis: context.analysis,
   };
   const buffer = Buffer.from(JSON.stringify(payload, null, 2), "utf8");
   return makeFile("metadata", "metadata.json", buffer, "application/json", context);

@@ -7,7 +7,7 @@
  */
 import type { EvidenceFileKind } from "@/lib/supabase/types";
 
-export const EVIDENCE_MANIFEST_SCHEMA_VERSION = "1.0";
+export const EVIDENCE_MANIFEST_SCHEMA_VERSION = "1.1";
 export const EVIDENCE_PACK_BUCKET = "video-artifacts";
 export const EVIDENCE_MANIFEST_FILE = "manifest.json";
 export const EVIDENCE_CERTIFICATE_FILE = "certificate.html";
@@ -46,6 +46,50 @@ export interface EvidencePostMetadata {
   rawMetadata: unknown;
 }
 
+export interface EvidenceAnalysisSnapshot {
+  analysisId: string;
+  analyzedAt: string;
+  modelProvider: string;
+  modelName: string;
+  promptVersion: string;
+  isAboutTarget: boolean;
+  identityConfidence: number;
+  category: string;
+  categoryConfidence: number;
+  summary: string;
+  reasoning: string;
+  isAiGenerated: boolean | null;
+  aiLikelihood: string | null;
+  manipulationType: string | null;
+  manipulationEvidence: unknown;
+  rawOutput: unknown;
+  transcript: {
+    provider: string;
+    modelName: string | null;
+    language: string | null;
+    confidence: number | null;
+    fullText: string;
+    segments: unknown;
+    createdAt: string;
+  } | null;
+  evidence: Array<{
+    type: string;
+    excerpt: string;
+    timestampStartMs: number | null;
+    timestampEndMs: number | null;
+    sourceUrl: string | null;
+    confidence: number;
+  }>;
+  claims: Array<{
+    claimText: string;
+    verificationStatus: string;
+    supportingEvidence: string;
+    contradictingEvidence: string;
+    unknowns: string;
+    confidence: number;
+  }>;
+}
+
 /** One row in the manifest's files list. */
 export interface EvidenceManifestFile {
   kind: EvidenceFileKind;
@@ -73,6 +117,7 @@ export interface EvidenceManifest {
   platform: string;
   contentUrl: string;
   post: EvidencePostMetadata;
+  analysis: EvidenceAnalysisSnapshot | null;
   signals: {
     signalType: string;
     strength: number;
@@ -105,6 +150,7 @@ export interface EvidenceCaptureContext {
   platform: string;
   contentUrl: string;
   post: EvidencePostMetadata;
+  analysis: EvidenceAnalysisSnapshot | null;
   signals: EvidenceManifest["signals"];
   decision: EvidenceManifest["decision"];
 }

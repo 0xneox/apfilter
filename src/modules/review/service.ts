@@ -37,7 +37,7 @@ type DecisionRow = Database["public"]["Tables"]["match_decision"]["Row"];
 type CommentRow = Database["public"]["Tables"]["match_comment"]["Row"];
 type SuggestedExclusionRow = Database["public"]["Tables"]["suggested_exclusion"]["Row"];
 
-const FETCH_CAP = 500;
+const MATCH_FETCH_BATCH_SIZE = 250;
 
 export type ReviewStatusFilter = MatchStatus | "all";
 export type ReviewSort = "confidence" | "recency";
@@ -54,6 +54,7 @@ export interface MatchListFilters {
   minConfidence?: number;
   sort?: ReviewSort;
   limit?: number;
+  offset?: number;
 }
 
 export interface MatchListItem {
@@ -165,44 +166,58 @@ export function strongestMatchedTerm(signals: SignalRow[]): string | null {
 async function loadSignalsForMatches(
   supabase: SupabaseClient<Database>,
   matchIds: string[],
-): Promise<Map<string, SignalRow[]>> {
-  if (matchIds.length === 0) return new Map();
-  const { data } = await supabase.from("signal").select("*").in("match_id", matchIds);
-  const byMatch = new Map<string, SignalRow[]>();
-  for (const signal of data ?? []) {
-    const bucket = byMatch.get(signal.match_id) ?? [];
-    bucket.push(signal);
-    byMatch.set(signal.match_id, bucket);
+): Promise<{ items: Map<string, SignalRow[]>; error?: string }> {
+  const items = new Map<string, SignalRow[]>();
+  for (let offset = 0; offset < matchIds.length; offset += MATCH_FETCH_BATCH_SIZE) {
+    const chunk = matchIds.slice(offset, offset + MATCH_FETCH_BATCH_SIZE);
+    const { data, error } = await supabase.from("signal").select("*").in("match_id", chunk);
+    if (error) return { items, error: error.message };
+    for (const signal of data ?? []) {
+      const bucket = items.get(signal.match_id) ?? [];
+      bucket.push(signal);
+      items.set(signal.match_id, bucket);
+    }
   }
-  return byMatch;
+  return { items };
 }
 
 /** Review-queue listing: scored matches for the caller's clients (Screen C). */
 export async function listMatches(
   supabase: SupabaseClient<Database>,
   filters: MatchListFilters = {},
-): Promise<{ items: MatchListItem[]; error?: string }> {
-  let query = supabase
-    .from("match")
-    .select("*")
-    .order("confidence", { ascending: false })
-    .order("created_at", { ascending: false })
-    .limit(FETCH_CAP);
+): Promise<{ items: MatchListItem[]; hasMore: boolean; total: number; error?: string }> {
+  const matchRows: MatchRow[] = [];
+  let databaseOffset = 0;
+  while (true) {
+    let query = supabase
+      .from("match")
+      .select("*")
+      .order("confidence", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(databaseOffset, databaseOffset + MATCH_FETCH_BATCH_SIZE - 1);
 
-  if (filters.searchId) query = query.eq("search_id", filters.searchId);
-  if (filters.status && filters.status !== "all") query = query.eq("status", filters.status);
-  if (filters.minConfidence !== undefined) query = query.gte("confidence", filters.minConfidence);
-  query = query.or("metadata->>meetsThreshold.is.null,metadata->>meetsThreshold.eq.true");
+    if (filters.searchId) query = query.eq("search_id", filters.searchId);
+    if (filters.status && filters.status !== "all") query = query.eq("status", filters.status);
+    if (filters.minConfidence !== undefined) query = query.gte("confidence", filters.minConfidence);
+    query = query.or("metadata->>meetsThreshold.is.null,metadata->>meetsThreshold.eq.true");
 
-  const { data: matches, error } = await query;
-  if (error) return { items: [], error: error.message };
-  const matchRows = matches ?? [];
-  if (matchRows.length === 0) return { items: [] };
+    const { data, error } = await query;
+    if (error) return { items: [], hasMore: false, total: 0, error: error.message };
+    const batch = data ?? [];
+    matchRows.push(...batch);
+    databaseOffset += batch.length;
+    if (batch.length < MATCH_FETCH_BATCH_SIZE) break;
+  }
+  if (matchRows.length === 0) return { items: [], hasMore: false, total: 0 };
 
-  const signalByMatch = await loadSignalsForMatches(
+  const signalResult = await loadSignalsForMatches(
     supabase,
     matchRows.map((row) => row.id),
   );
+  if (signalResult.error) {
+    return { items: [], hasMore: false, total: 0, error: signalResult.error };
+  }
+  const signalByMatch = signalResult.items;
 
   // Optionally narrow to matches carrying a given signal type.
   let filtered = matchRows;
@@ -211,17 +226,31 @@ export async function listMatches(
       (signalByMatch.get(row.id) ?? []).some((signal) => signal.signal_type === filters.signalType),
     );
   }
-  if (filtered.length === 0) return { items: [] };
+  if (filtered.length === 0) return { items: [], hasMore: false, total: 0 };
 
   const videoIds = [...new Set(filtered.map((row) => row.content_item_id))];
   const searchIds = [...new Set(filtered.map((row) => row.search_id))];
-  const [{ data: videos }, { data: searches }] = await Promise.all([
-    supabase.from("discovered_videos").select("*").in("id", videoIds),
-    supabase.from("search").select("*").in("id", searchIds),
-  ]);
+  const videoRows: VideoRow[] = [];
+  const searchRows: SearchRow[] = [];
+  for (let offset = 0; offset < videoIds.length; offset += MATCH_FETCH_BATCH_SIZE) {
+    const { data, error } = await supabase
+      .from("discovered_videos")
+      .select("*")
+      .in("id", videoIds.slice(offset, offset + MATCH_FETCH_BATCH_SIZE));
+    if (error) return { items: [], hasMore: false, total: 0, error: error.message };
+    videoRows.push(...(data ?? []));
+  }
+  for (let offset = 0; offset < searchIds.length; offset += MATCH_FETCH_BATCH_SIZE) {
+    const { data, error } = await supabase
+      .from("search")
+      .select("*")
+      .in("id", searchIds.slice(offset, offset + MATCH_FETCH_BATCH_SIZE));
+    if (error) return { items: [], hasMore: false, total: 0, error: error.message };
+    searchRows.push(...(data ?? []));
+  }
 
-  const videoById = new Map((videos ?? []).map((video) => [video.id, video]));
-  const searchById = new Map((searches ?? []).map((search) => [search.id, search]));
+  const videoById = new Map(videoRows.map((video) => [video.id, video]));
+  const searchById = new Map(searchRows.map((search) => [search.id, search]));
 
   const items: MatchListItem[] = [];
   for (const match of filtered) {
@@ -238,8 +267,13 @@ export async function listMatches(
 
   const kept = items.filter((item) => matchesFilters(item, filters));
   const sorted = sortMatchItems(kept, filters.sort ?? "confidence");
-  const limit = filters.limit ?? FETCH_CAP;
-  return { items: sorted.slice(0, limit) };
+  const limit = Math.max(1, Math.min(filters.limit ?? 50, 100));
+  const offset = Math.max(0, filters.offset ?? 0);
+  return {
+    items: sorted.slice(offset, offset + limit),
+    hasMore: sorted.length > offset + limit,
+    total: sorted.length,
+  };
 }
 
 /** Everything Screen D needs for one match. */
@@ -357,10 +391,11 @@ export async function listAccountMatches(
   const searchIds = [...new Set(matchRows.map((row) => row.search_id))];
   const { data: searches } = await supabase.from("search").select("*").in("id", searchIds);
   const searchById = new Map((searches ?? []).map((search) => [search.id, search]));
-  const signalByMatch = await loadSignalsForMatches(
+  const signalResult = await loadSignalsForMatches(
     supabase,
     matchRows.map((row) => row.id),
   );
+  if (signalResult.error) throw new Error(signalResult.error);
 
   const items: MatchListItem[] = [];
   for (const match of matchRows) {
@@ -371,7 +406,9 @@ export async function listAccountMatches(
       match,
       video,
       search,
-      signalTypes: [...new Set((signalByMatch.get(match.id) ?? []).map((s) => s.signal_type))],
+      signalTypes: [
+        ...new Set((signalResult.items.get(match.id) ?? []).map((signal) => signal.signal_type)),
+      ],
     });
   }
   const sorted = sortMatchItems(items, "recency");

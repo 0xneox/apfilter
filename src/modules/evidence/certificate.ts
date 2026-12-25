@@ -51,6 +51,21 @@ function formatDate(iso: string): string {
  * values are HTML-escaped; the certificate is deterministic given a manifest.
  */
 export function renderEvidenceCertificate(manifest: EvidenceManifest): string {
+  const analysisSection = manifest.analysis
+    ? `
+<h2>5. Automated analysis snapshot</h2>
+<table>
+  <tr><th>Category</th><td>${escapeHtml(manifest.analysis.category)} (${Math.round(manifest.analysis.categoryConfidence * 100)}%)</td></tr>
+  <tr><th>About target</th><td>${manifest.analysis.isAboutTarget ? "Yes" : "No"} (${Math.round(manifest.analysis.identityConfidence * 100)}%)</td></tr>
+  <tr><th>Model</th><td>${escapeHtml(manifest.analysis.modelProvider)} / ${escapeHtml(manifest.analysis.modelName)} (${escapeHtml(manifest.analysis.promptVersion)})</td></tr>
+  <tr><th>Summary</th><td>${escapeHtml(manifest.analysis.summary)}</td></tr>
+  <tr><th>Transcript captured</th><td>${manifest.analysis.transcript ? "Yes" : "No"}</td></tr>
+  <tr><th>Evidence excerpts / claims</th><td>${manifest.analysis.evidence.length} / ${manifest.analysis.claims.length}</td></tr>
+</table>
+<p class="muted">Automated analysis is an aid for review and is not an independent verification of the content or its claims. Full stored analysis, transcript, evidence, and claims are included in manifest.json.</p>
+`
+    : `<h2>5. Automated analysis snapshot</h2><p class="muted">No analysis snapshot was available at capture time.</p>`;
+
   const hashRows = manifest.summary.hashes
     .map(
       (entry) => `
@@ -146,6 +161,8 @@ export function renderEvidenceCertificate(manifest: EvidenceManifest): string {
   <tr><th>Signal</th><th>Strength</th><th>Weight</th><th>Contribution</th></tr>
   ${signalRows}
 </table>
+
+  ${analysisSection}
 
 <div class="declaration">
   <p>I, the undersigned, certify that the electronic records listed above were captured by the automated tool and version identified in this certificate, in the ordinary course of its operation, and that the SHA-256 hash values stated above were computed by that tool at the time of capture. The device and tool were operating properly throughout the period in which the information was gathered, and no unauthorised modification of the electronic record is apparent.</p>

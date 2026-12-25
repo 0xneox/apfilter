@@ -155,8 +155,10 @@ export function runFuzzyStage(input: {
         const latinWords = tokenizeWithSpans(haystack);
         for (const token of latinWords) {
           const distance = levenshtein(candidateLatin, token.word);
-          const phonetic = key === phoneticKey(token.word);
-          const withinDistance = maxDist > 0 && distance <= maxDist;
+          const tokenKey = phoneticKey(token.word);
+          const phonetic = key.length >= 2 && tokenKey.length >= 2 && key === tokenKey;
+          const withinDistance =
+            distance > 0 && maxDist > 0 && distance <= maxDist;
           const withinPhonetic = phonetic && distance > 0 && candidateLatin.length >= 4;
           if (!withinDistance && !withinPhonetic) continue;
 

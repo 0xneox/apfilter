@@ -48,7 +48,7 @@ function deterministicFallbackSuggestion(input: {
 }
 
 /**
- * Use Sarvam-105B to produce accurate Hindi/Devanagari/Hinglish name variants,
+ * Use Sarvam-105B to produce accurate requested-language name variants,
  * high-signal adverse query terms, and unrelated-namesake exclusions so
  * discovery scans do not pull normal or unrelated videos.
  */
@@ -63,11 +63,12 @@ export async function suggestAgentConfigWithSarvam(input: {
     return deterministicFallbackSuggestion(input);
   }
 
+  const languages = input.languages?.length ? input.languages : ["en", "hi"];
   const prompt = [
-    "You configure a reputation and brand monitoring agent for English, Hindi, and regional Indian media.",
+    "You configure a reputation and brand monitoring agent for the requested languages.",
     "Given the monitored name(s), monitoring category, and optional context about who the person/brand is, return strict JSON ONLY:",
     "{",
-    '  "variants": { "<exact input name>": ["accurate Hindi/Devanagari or Hinglish spelling (max 3)"] },',
+    '  "variants": { "<exact input name>": ["accurate spelling or transliteration in a requested language (max 3)"] },',
     '  "additionalKeywords": "concise boolean OR string of 4-6 high-signal adverse keywords (e.g. scam OR fraud OR exposed OR fake)",',
     '  "exclusionKeywords": ["up to 6 unrelated namesake/off-topic keywords to filter out"],',
     '  "disambiguationSummary": "1 concise sentence describing who the target is so unrelated people/brands are rejected"',
@@ -75,11 +76,12 @@ export async function suggestAgentConfigWithSarvam(input: {
     "",
     `Monitored names: ${input.monitoredNames.join(", ")}`,
     `Category: ${input.category}`,
-    `Languages: ${(input.languages ?? ["en", "hi"]).join(", ")}`,
+    `Languages: ${languages.join(", ")}`,
     `User-supplied context: ${input.contextNotes?.trim() || "None provided"}`,
     "",
     "Rules:",
-    "- Only include accurate, natural Devanagari or Hinglish variants a real uploader would type (never invent garbled transliterations).",
+    "- Suggest accurate, natural name variants only in the requested languages and scripts; never invent garbled transliterations.",
+    "- If a requested-language variant is uncertain, omit it rather than guessing.",
     "- Keep additionalKeywords tightly focused on adverse/harmful intent so normal appreciative or unrelated videos are avoided.",
   ].join("\n");
 
@@ -100,7 +102,7 @@ export async function suggestAgentConfigWithSarvam(input: {
           {
             role: "system",
             content:
-              "You are a multilingual search engineer specializing in English, Hindi, and Hinglish reputation monitoring. Output strict JSON only.",
+              "You are a multilingual search engineer. Follow the requested languages and scripts; output strict JSON only.",
           },
           { role: "user", content: prompt },
         ],

@@ -68,10 +68,10 @@ export function LoginForm({
         </div>
         <div>
           <h1 className="text-lg font-semibold text-white">
-            Reputation Intelligence Engine
+            Sign in to Apfilter
           </h1>
           <p className="text-xs text-slate-400">
-            Authenticated Operator Console
+            Sign in to your agency workspace or assigned analyst account
           </p>
         </div>
       </div>
@@ -110,7 +110,7 @@ export function LoginForm({
               htmlFor="email"
               className="mb-1.5 block text-xs font-medium text-slate-300"
             >
-              Operator Email
+              Email
             </label>
             <input
               id="email"

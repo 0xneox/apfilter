@@ -1,28 +1,15 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { createLogger } from "@/lib/logger";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { ContentCategorySchema } from "@/modules/providers/types";
 
 const logger = createLogger("api-video-review");
 
-const CreateReviewSchema = z.object({
-  analysisId: z.string().uuid().nullable().optional(),
-  decision: z.enum([
-    "CONFIRMED",
-    "DISMISSED",
-    "RECLASSIFIED",
-    "NEEDS_FOLLOWUP",
-    "ESCALATED",
-  ]),
-  overrideCategory: ContentCategorySchema.nullable().optional(),
-  notes: z.string().trim().max(2000).default(""),
-});
-
-export async function POST(
-  request: Request,
-  context: { params: Promise<{ id: string }> },
-) {
+/**
+ * Video-level review records are retained for history only. New decisions must
+ * target a scored match so the review queue, discovery feed, and reports share
+ * the same source of truth.
+ */
+export async function POST() {
   try {
     const supabase = await createServerSupabaseClient();
     const {
@@ -33,48 +20,16 @@ export async function POST(
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
-    const { id: videoId } = await context.params;
-    const body = await request.json();
-    const parsed = CreateReviewSchema.safeParse(body);
-
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: "Invalid review payload", details: parsed.error.flatten() },
-        { status: 400 },
-      );
-    }
-
-    const { data, error } = await supabase
-      .from("review_actions")
-      .insert({
-        video_id: videoId,
-        analysis_id: parsed.data.analysisId ?? null,
-        reviewer_id: user.id,
-        decision: parsed.data.decision,
-        override_category: parsed.data.overrideCategory ?? null,
-        notes: parsed.data.notes,
-      })
-      .select("*")
-      .single();
-
-    if (error || !data) {
-      return NextResponse.json(
-        { error: error?.message ?? "Failed to save review decision" },
-        { status: 500 },
-      );
-    }
-
-    logger.info("Saved human review decision", {
-      videoId,
-      decision: data.decision,
-      reviewerId: user.id,
-    });
-
-    return NextResponse.json({ review: data }, { status: 201 });
+    return NextResponse.json(
+      {
+        error:
+          "Video-level review is no longer supported. Open a scored match in the Review queue to record a decision.",
+      },
+      { status: 409 },
+    );
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to save review";
+    const message = error instanceof Error ? error.message : "Could not verify the user.";
     logger.error("POST /api/videos/[id]/review failed", { error: message });
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
-

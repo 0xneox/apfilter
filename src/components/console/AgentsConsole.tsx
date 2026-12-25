@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { AgentSummary } from "@/modules/agents/service";
 import type { WorkspaceEntitlements } from "@/modules/billing/entitlements";
+import { SEARCH_LANGUAGE_OPTIONS } from "@/modules/search/languages";
 
 interface AgentsConsoleProps {
   initialAgents: AgentSummary[];
@@ -28,6 +29,9 @@ const PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
   instagram: "Instagram (Hashtag)",
 };
+const LANGUAGE_LABELS = new Map<string, string>(
+  SEARCH_LANGUAGE_OPTIONS.map((option) => [option.value, option.label]),
+);
 
 const inputClass =
   "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none";
@@ -57,6 +61,7 @@ export function AgentsConsole({
   const [suggestedVariants, setSuggestedVariants] = useState<Record<string, string[]>>({});
   const [suggestBusy, setSuggestBusy] = useState(false);
   const [platforms, setPlatforms] = useState<string[]>(["youtube"]);
+  const [languages, setLanguages] = useState<string[]>(["en", "hi"]);
   const [schedule, setSchedule] = useState<"daily" | "weekly" | "manual">(
     initialEntitlements.subscriptionActive ? "daily" : "manual",
   );
@@ -76,6 +81,7 @@ export function AgentsConsole({
       .map((item) => item.trim())
       .filter(Boolean);
     if (parts.length === 0) return;
+    setSuggestedVariants({});
     setMonitoredNames((prev) => {
       const seen = new Set(prev.map((n) => n.toLowerCase()));
       const next = [...prev];
@@ -91,7 +97,18 @@ export function AgentsConsole({
   }
 
   function removeName(target: string) {
+    setSuggestedVariants({});
     setMonitoredNames((prev) => prev.filter((item) => item !== target));
+  }
+
+  function toggleSuggestedVariant(term: string, variant: string) {
+    setSuggestedVariants((current) => {
+      const selected = current[term] ?? [];
+      const next = selected.includes(variant)
+        ? selected.filter((item) => item !== variant)
+        : [...selected, variant];
+      return { ...current, [term]: next };
+    });
   }
 
   function togglePlatform(platform: string) {
@@ -101,6 +118,15 @@ export function AgentsConsole({
           ? prev.filter((p) => p !== platform)
           : prev
         : [...prev, platform],
+    );
+  }
+
+  function toggleLanguage(language: string) {
+    setSuggestedVariants({});
+    setLanguages((current) =>
+      current.includes(language)
+        ? current.filter((item) => item !== language)
+        : [...current, language],
     );
   }
 
@@ -120,6 +146,10 @@ export function AgentsConsole({
       setErrorMessage("Add at least one monitored name first so Sarvam AI can generate suggestions.");
       return;
     }
+    if (languages.length === 0) {
+      setErrorMessage("Choose at least one language before generating suggestions.");
+      return;
+    }
 
     setSuggestBusy(true);
     setErrorMessage(null);
@@ -132,7 +162,7 @@ export function AgentsConsole({
           monitoredNames: names,
           category,
           contextNotes: contextNotes.trim() || undefined,
-          languages: ["en", "hi"],
+          languages,
         }),
       });
       const data = (await res.json()) as {
@@ -156,7 +186,7 @@ export function AgentsConsole({
       }
       if (data.variants) setSuggestedVariants(data.variants);
       setSuccessMessage(
-        `Generated targeted keywords, exclusions, and Hindi/Hinglish variants via ${data.provider ?? "Sarvam AI"}.`,
+        `Generated targeted keywords, exclusions, and language variants via ${data.provider ?? "Sarvam AI"}.`,
       );
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Suggestion failed.");
@@ -200,6 +230,10 @@ export function AgentsConsole({
       setErrorMessage("Add at least one person or brand name to monitor.");
       return;
     }
+    if (languages.length === 0) {
+      setErrorMessage("Choose at least one language to monitor.");
+      return;
+    }
 
     setBusy(true);
     try {
@@ -220,7 +254,7 @@ export function AgentsConsole({
           exclusionKeywords,
           approvedVariants: suggestedVariants,
           platforms,
-          languages: ["en", "hi"],
+          languages,
           schedule: entitlements.subscriptionActive ? schedule : "manual",
           activate: entitlements.subscriptionActive,
         }),
@@ -373,7 +407,7 @@ export function AgentsConsole({
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
             <div>
               <h2 className="text-sm font-semibold text-amber-100">
-                Free Preview — Subscribe to activate auto-running agents
+                Free plan — Subscribe to activate auto-running agents
               </h2>
               <p className="mt-1 text-xs text-amber-200/80">
                 You can draft a 1-name agent now. Unlock Pro Monitor ($15/month) for 1,000 tokens,
@@ -461,7 +495,10 @@ export function AgentsConsole({
             <input
               type="text"
               value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
+              onChange={(e) => {
+                setNameInput(e.target.value);
+                setSuggestedVariants({});
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
@@ -531,7 +568,7 @@ export function AgentsConsole({
           </div>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-slate-300">
               Additional Adverse Keywords (optional)
@@ -558,6 +595,7 @@ export function AgentsConsole({
                     key={value}
                     type="button"
                     disabled={!allowed}
+                    aria-pressed={selected}
                     onClick={() => togglePlatform(value)}
                     className={`rounded-md border px-2.5 py-1 text-xs transition ${
                       selected
@@ -573,6 +611,36 @@ export function AgentsConsole({
             <p className="mt-1.5 text-[10px] text-slate-500">
               Need to check a Facebook link? Paste specific URLs below (Facebook does not provide
               public keyword search).
+            </p>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-medium text-slate-300">
+              Languages
+            </span>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {SEARCH_LANGUAGE_OPTIONS.map((option) => {
+                const selected = languages.includes(option.value);
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleLanguage(option.value)}
+                    className={`rounded-md border px-2.5 py-1 text-xs transition ${
+                      selected
+                        ? "border-sky-500 bg-sky-500/20 text-sky-200"
+                        : "border-slate-700 bg-slate-950 text-slate-400 hover:bg-slate-800"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-[10px] text-slate-500">
+              These languages guide generated query variants; providers may still return other
+              languages.
             </p>
           </div>
 
@@ -594,6 +662,52 @@ export function AgentsConsole({
             </select>
           </div>
         </div>
+
+        <section className="rounded-lg border border-slate-800 bg-slate-950/40 p-4">
+          <h3 className="text-xs font-semibold text-slate-200">Review search variants</h3>
+          <p className="mt-1 text-[11px] text-slate-400">
+            Only selected variants will be saved. Your monitored names remain active even if you
+            leave all suggestions unselected.
+          </p>
+          {Object.keys(suggestedVariants).length === 0 ? (
+            <p className="mt-3 text-[11px] text-slate-500">
+              Use “AI Suggest Keywords &amp; Disambiguation” to generate variants for review.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-3">
+              {Object.entries(suggestedVariants).map(([term, variants]) => (
+                <div key={term}>
+                  <div className="text-[11px] font-medium text-slate-300">{term}</div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {variants.length === 0 ? (
+                      <span className="text-[10px] text-slate-500">No suggestions</span>
+                    ) : (
+                      variants.map((variant) => {
+                        const selected = suggestedVariants[term]?.includes(variant) ?? false;
+                        return (
+                          <button
+                            key={`${term}-${variant}`}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => toggleSuggestedVariant(term, variant)}
+                            className={`rounded border px-2 py-0.5 text-[10px] transition ${
+                              selected
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                                : "border-slate-700 bg-slate-950 text-slate-400 hover:bg-slate-800"
+                            }`}
+                          >
+                            {selected ? "✓ " : ""}
+                            {variant}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
@@ -682,6 +796,9 @@ export function AgentsConsole({
 
                     <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-400">
                       <span>Platforms: {agent.platforms.join(", ")}</span>
+                      <span>
+                        Languages: {agent.languages.map((language) => LANGUAGE_LABELS.get(language) ?? language).join(", ")}
+                      </span>
                       <span>Discoveries: {agent.totalDiscovered}</span>
                       <span>Last run: {formatDate(agent.lastRunAt)}</span>
                       <span>Next run: {formatDate(agent.nextRunAt)}</span>

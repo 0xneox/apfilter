@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getEnvironmentStatus, parseServerEnv } from "@/lib/env";
 import type { Database } from "@/lib/supabase/types";
 import { filterAndEnrichDiscoveries } from "@/modules/discovery/queries";
+import { discoveryRunStatus } from "@/modules/discovery/service";
 import { YouTubeDiscoveryProvider } from "@/modules/discovery/youtube";
 
 type VideoRow = Database["public"]["Tables"]["discovered_videos"]["Row"];
@@ -106,6 +107,12 @@ describe("24/7 monitoring & export hardening (Batch A)", () => {
     expect(status.cronSecretConfigured).toBe(true);
   });
 
+  it("distinguishes complete, partially successful, and wholly failed scans", () => {
+    expect(discoveryRunStatus(0, 0)).toBe("completed");
+    expect(discoveryRunStatus(1, 1)).toBe("partial_failure");
+    expect(discoveryRunStatus(0, 4)).toBe("failed");
+  });
+
   it("enforces latest analysis, target match, and dismissed exclusion in discovery filtering", () => {
     const vTroll = makeVideo({ id: "v-troll", title: "Target Troll Reel" });
     const vNamesake = makeVideo({ id: "v-namesake", title: "Other Prashant Roast" });
@@ -151,6 +158,26 @@ describe("24/7 monitoring & export hardening (Batch A)", () => {
     });
 
     expect(items.map((item) => item.video.id)).toEqual(["v-troll"]);
+  });
+
+  it("uses match decisions when excluding dismissed discoveries", () => {
+    const items = filterAndEnrichDiscoveries({
+      videos: [
+        makeVideo({ id: "all-dismissed" }),
+        makeVideo({ id: "has-open-match" }),
+      ],
+      analyses: [],
+      evidence: [],
+      claims: [],
+      reviews: [],
+      matchStatusesByVideo: new Map([
+        ["all-dismissed", ["dismissed"]],
+        ["has-open-match", ["dismissed", "new"]],
+      ]),
+      filters: { excludeDismissed: true },
+    });
+
+    expect(items.map((item) => item.video.id)).toEqual(["has-open-match"]);
   });
 
   it("passes order=date and paginates YouTube discovery searches with accurate quota accounting", async () => {
@@ -239,6 +266,39 @@ describe("24/7 monitoring & export hardening (Batch A)", () => {
         delete process.env.YOUTUBE_DATA_API_KEY;
       } else {
         process.env.YOUTUBE_DATA_API_KEY = prevKey;
+      }
+    }
+  });
+
+  it("explains YouTube 403 permission failures with actionable setup guidance", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: "Permission denied on the service.",
+            errors: [{ reason: "forbidden" }],
+          },
+        }),
+        { status: 403, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const previousKey = process.env.YOUTUBE_DATA_API_KEY;
+    process.env.YOUTUBE_DATA_API_KEY = "test-yt-key";
+
+    try {
+      const provider = new YouTubeDiscoveryProvider();
+      await expect(
+        provider.searchVideos({ query: "target", platform: "youtube" }),
+      ).rejects.toThrow(
+        "Check that YouTube Data API v3 is enabled and the API key restrictions allow this server.",
+      );
+    } finally {
+      if (previousKey === undefined) {
+        delete process.env.YOUTUBE_DATA_API_KEY;
+      } else {
+        process.env.YOUTUBE_DATA_API_KEY = previousKey;
       }
     }
   });

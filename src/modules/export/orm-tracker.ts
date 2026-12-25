@@ -324,7 +324,7 @@ export function buildOrmTrackerDatasets(
       };
     });
 
-  // 3. PAF Submission: manual URL submissions
+  // 3. Manual submissions: direct URL submissions
   const pafSubmission = enrichedWithStats
     .filter(({ item }) => item.video.access_method === "manual_url_submission")
     .map(({ item, stats }) => ({
@@ -551,8 +551,8 @@ export async function buildOrmTrackerXlsxBuffer(
     applyHyperlink(row, "link", item.link);
   }
 
-  // Tab 3: PAF Submission
-  const pafSheet = workbook.addWorksheet("PAF Submission", {
+  // Tab 3: Manual submissions
+  const pafSheet = workbook.addWorksheet("Manual Submissions", {
     views: [{ state: "frozen", ySplit: 1 }],
   });
   pafSheet.columns = [

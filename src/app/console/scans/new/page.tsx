@@ -1,15 +1,15 @@
 import Link from "next/link";
 import { ArrowLeft, AlertTriangle, Sparkles } from "lucide-react";
 import { NewScanForm } from "@/components/console/NewScanForm";
-import { getApiActor } from "@/lib/api/guard";
+import { canManagePrimaryWorkspace, getApiActor } from "@/lib/api/guard";
 import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Screen B: the new-scan builder. One page, five inputs — the brand/public
- * figure's name, keywords, one category, the platforms and the languages —
+ * Screen B: the new-scan builder. One page for the target, keywords, category,
+ * platforms and languages —
  * wrapping the Sprint 1 search config so starting a scan is a single action.
  */
 export default async function NewScanPage({
@@ -19,6 +19,22 @@ export default async function NewScanPage({
 }) {
   const params = await searchParams;
   const actor = await getApiActor();
+  if (
+    actor?.primaryClientId &&
+    !(await canManagePrimaryWorkspace(actor))
+  ) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center">
+        <h1 className="text-sm font-semibold text-white">Scan setup is for workspace owners</h1>
+        <p className="mt-2 text-xs text-slate-400">
+          Your analyst account can return to the Alerts inbox or review findings in assigned client workspaces.
+        </p>
+        <Link href="/console/alerts" className="mt-4 inline-flex rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950">
+          Open alerts
+        </Link>
+      </div>
+    );
+  }
   const supabase = actor?.supabase ?? (await createServerSupabaseClient());
 
   const { data: clients, error } = await supabase
@@ -53,8 +69,7 @@ export default async function NewScanPage({
           <h1 className="mt-1 text-2xl font-semibold text-white">Set up a scan</h1>
           <p className="mt-1 text-sm text-slate-400">
             Name the brand or public figure, add keywords, pick a category, platforms and
-            languages. The tool proposes Hindi-script, Hinglish, hashtag and misspelt forms to
-            tick before you start.
+            languages. Review suggested name variants before starting.
           </p>
         </div>
       </div>
@@ -72,7 +87,7 @@ export default async function NewScanPage({
       {entitlements && !entitlements.subscriptionActive && (
         <div className="flex flex-col justify-between gap-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:flex-row sm:items-center">
           <div className="text-xs text-amber-200">
-            <strong className="text-amber-100">Free Preview:</strong> Subscribe to{" "}
+            <strong className="text-amber-100">Free plan:</strong> Subscribe to{" "}
             <strong>Pro Monitor ($15/month)</strong> to run scans and activate automated
             monitoring.
           </div>

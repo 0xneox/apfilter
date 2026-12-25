@@ -1,6 +1,6 @@
 # Apfilter — Scanning Tools
 
-Apfilter is a multi-tenant reputation monitoring application built with Next.js, TypeScript, and Supabase. Staff configure clients and searches, discover publicly accessible content through supported connectors, review explainable matches, capture evidence, and prepare reports.
+Apfilter is a multi-tenant reputation monitoring application for agencies and Apfilter analyst teams. Agency owners create self-service workspaces to monitor their clients; analysts sign in with provisioned accounts and work only in assigned client spaces. Both paths support searches, recurring agents, reviewable alerts, evidence, and exports.
 
 ## Status
 
@@ -68,7 +68,7 @@ Copy-Item .env.example .env.local
 npm run dev
 ```
 
-Sign in at `/login` with an authorized Supabase user whose application role and client access are provisioned. Search creation requires an admin role; some report approval and scheduling operations require a team-lead role.
+Agency customers can create a workspace at `/signup`; Apfilter analysts sign in with a provisioned account and client assignment. Search creation and report management require a workspace owner or team lead.
 
 Run local checks:
 
@@ -101,7 +101,7 @@ For production, deploy the Next.js app and run the worker on a dedicated host. D
 
 ## Remaining roadmap
 
-- **Sprint 8:** mobile workflow validation, urgent alerts, compliant content rechecks, queue/backlog observability, monetary cost limits, retention purge, and offboarding.
+- **Sprint 8:** mobile workflow validation, urgent email/SMS/webhook alerts (new findings are available in the in-app Alerts inbox), compliant content rechecks, queue/backlog observability, monetary cost limits, retention purge, and offboarding.
 - **Sprint 9:** X connector and pay-per-read cost accounting; requires API access, budget, and legal/platform review.
 - **Sprint 10:** expand beyond current Hindi/Devanagari/Hinglish foundations, with language-specific transcription and labeled evaluation.
 - **Sprints 11–12:** piracy reference library, media fingerprints, similarity/duration matching, labels, and review flow.

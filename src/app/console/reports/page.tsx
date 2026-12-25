@@ -16,8 +16,8 @@ export default async function ReportsPage() {
         ? supabase.from("app_users").select("role").eq("id", userId).maybeSingle()
         : Promise.resolve({ data: null }),
       supabase.from("clients").select("id, name, owner_user_id").order("name"),
-      supabase.from("export_preset").select("id, name, format").order("name"),
-      supabase.from("search").select("id, name").order("name"),
+      supabase.from("export_preset").select("id, client_id, name, format").order("name"),
+      supabase.from("search").select("id, client_id, name").order("name"),
       supabase.from("period_report").select("*").order("created_at", { ascending: false }).limit(500),
       supabase.from("export_schedule").select("*").order("next_run_at"),
       supabase.from("report_recipient")
@@ -32,34 +32,41 @@ export default async function ReportsPage() {
   return (
     <div className="space-y-6">
       <div className="border-b border-slate-800 pb-5">
-        <p className="text-xs font-medium uppercase tracking-wider text-sky-400">Sprint 7</p>
+        <p className="text-xs font-medium uppercase tracking-wider text-sky-400">Reporting</p>
         <h1 className="mt-1 text-2xl font-semibold text-white">Reports & exports</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Build checked period reports, submit them for team-lead approval, and download generated CSV/XLSX files.
+          Build reviewed period reports, approve them, and download or schedule CSV/XLSX exports.
         </p>
       </div>
 
-      <ReportBuilder
-        clients={(clients ?? []).map((client) => ({ id: client.id, name: client.name }))}
-        presets={(presets ?? []).map((preset) => ({
-          id: preset.id,
-          name: preset.name,
-          format: preset.format,
-        }))}
-        searches={(searches ?? []).map((search) => ({ id: search.id, name: search.name }))}
-      />
-
-      <RecipientManager
-        clients={(clients ?? []).map((client) => ({ id: client.id, name: client.name }))}
-        recipients={(recipients ?? []).map((recipient) => ({
-          id: recipient.id,
-          client_id: recipient.client_id,
-          method: recipient.method,
-          address: recipient.address,
-          display_name: recipient.display_name,
-          verified_at: recipient.verified_at,
-        }))}
-      />
+      {canApprove ? (
+        <>
+          <ReportBuilder
+            clients={(clients ?? []).map((client) => ({ id: client.id, name: client.name }))}
+            presets={(presets ?? []).map((preset) => ({
+              id: preset.id,
+              name: preset.name,
+              format: preset.format,
+            }))}
+            searches={(searches ?? []).map((search) => ({ id: search.id, name: search.name }))}
+          />
+          <RecipientManager
+            clients={(clients ?? []).map((client) => ({ id: client.id, name: client.name }))}
+            recipients={(recipients ?? []).map((recipient) => ({
+              id: recipient.id,
+              client_id: recipient.client_id,
+              method: recipient.method,
+              address: recipient.address,
+              display_name: recipient.display_name,
+              verified_at: recipient.verified_at,
+            }))}
+          />
+        </>
+      ) : (
+        <p className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-400">
+          Reports are read-only for analyst accounts. Workspace owners and team leads can create reports and manage recipients.
+        </p>
+      )}
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
         <div className="flex items-center justify-between">
@@ -116,30 +123,18 @@ export default async function ReportsPage() {
         clients={(clients ?? []).map((client) => ({ id: client.id, name: client.name }))}
         presets={(presets ?? []).map((preset) => ({
           id: preset.id,
+          clientId: preset.client_id,
           name: preset.name,
           format: preset.format,
         }))}
+        searches={(searches ?? []).map((search) => ({
+          id: search.id,
+          clientId: search.client_id,
+          name: search.name,
+        }))}
+        schedules={schedules ?? []}
         canSchedule={canApprove}
       />
-
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        <h2 className="text-sm font-semibold text-white">Scheduled exports</h2>
-        {(schedules?.length ?? 0) === 0 ? (
-          <p className="mt-4 text-xs text-slate-500">No scheduled exports configured.</p>
-        ) : (
-          <div className="mt-4 space-y-2">
-            {(schedules ?? []).map((schedule) => (
-              <div key={schedule.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
-                <div className="font-medium text-slate-200">{schedule.name}</div>
-                <div className="text-slate-400">{schedule.cadence} at {schedule.hour_utc}:00 UTC</div>
-                <div className="ml-auto font-mono text-[10px] text-slate-500">
-                  next: {schedule.next_run_at ? new Date(schedule.next_run_at).toLocaleString() : "—"}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
     </div>
   );
 }

@@ -48,6 +48,7 @@ export const ServerEnvSchema = PublicEnvSchema.extend({
   STALE_JOB_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(240).default(15),
   EXPORT_OUTPUT_DIR: nonEmptyOptionalString,
   PAF_PLATFORM_NAME: nonEmptyOptionalString,
+  PAF_BILLING_MODE: z.enum(["mock", "live"]).default("mock"),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
   LOG_FILE_PATH: nonEmptyOptionalString,
   LOG_FILE_MAX_BYTES: z.coerce.number().int().min(1024).default(10 * 1024 * 1024),

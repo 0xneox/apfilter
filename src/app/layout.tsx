@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Reputation Intelligence Engine",
+  title: "Apfilter",
   description:
-    "Video discovery, multimodal context analysis, identity resolution, and verifiable reputation classification console.",
+    "Monitor public conversations, detect reputation risks, and review evidence across social platforms.",
 };
 
 export default function RootLayout({

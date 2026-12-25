@@ -84,3 +84,10 @@ export async function canManageClient(
     .maybeSingle();
   return Boolean(client && client.owner_user_id === actor.userId);
 }
+
+export async function canManagePrimaryWorkspace(actor: ApiActor): Promise<boolean> {
+  if (isAdmin(actor)) return true;
+  return actor.primaryClientId
+    ? canManageClient(actor, actor.primaryClientId)
+    : false;
+}

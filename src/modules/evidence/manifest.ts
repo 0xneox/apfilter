@@ -6,7 +6,12 @@
  * kind, and records the server timestamp, the capturing user and the tool
  * version. Kept pure so it can be unit-tested without a database or storage.
  */
-import type { EvidenceCaptureContext, EvidenceFileRecord, EvidenceManifest } from "./types";
+import {
+  EVIDENCE_MANIFEST_SCHEMA_VERSION,
+  type EvidenceCaptureContext,
+  type EvidenceFileRecord,
+  type EvidenceManifest,
+} from "./types";
 
 /**
  * Build the manifest for one evidence pack. The file list is normalised so the
@@ -30,7 +35,7 @@ export function buildEvidenceManifest(
   const totalBytes = files.reduce((sum, file) => sum + file.byteSize, 0);
 
   return {
-    schemaVersion: "1.0",
+    schemaVersion: EVIDENCE_MANIFEST_SCHEMA_VERSION,
     matchId: context.matchId,
     clientId: context.clientId,
     version: context.version,
@@ -40,6 +45,7 @@ export function buildEvidenceManifest(
     platform: context.platform,
     contentUrl: context.contentUrl,
     post: context.post,
+    analysis: context.analysis,
     signals: context.signals,
     decision: context.decision,
     files: manifestFiles,

@@ -5,6 +5,8 @@ import {
   createAdminSupabaseClient,
   createServerSupabaseClient,
 } from "@/lib/supabase/server";
+import { buildExtractionJobInput } from "@/modules/discovery/service";
+import { enqueueJob } from "@/modules/queue/service";
 
 const logger = createLogger("api-analyze-video");
 
@@ -33,7 +35,7 @@ export async function POST(
       .from("discovered_videos")
       .update({ ingestion_status: "discovered", last_error: null, retry_count: 0 })
       .eq("id", id)
-      .select("id")
+      .select("id, client_id, scan_run_id")
       .maybeSingle();
 
     if (queueError) {
@@ -42,6 +44,28 @@ export async function POST(
 
     if (!queued) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 });
+    }
+
+    // discovered_videos has no search_id column; the owning search is derived
+    // from the scan run that first discovered the video.
+    let searchId: string | null = null;
+    if (queued.scan_run_id) {
+      const { data: run } = await admin
+        .from("scan_runs")
+        .select("search_id")
+        .eq("id", queued.scan_run_id)
+        .maybeSingle();
+      searchId = run?.search_id ?? null;
+    }
+
+    const extractionJob = buildExtractionJobInput({
+      contentItemId: queued.id,
+      searchId,
+      clientId: queued.client_id,
+      scanRunId: queued.scan_run_id,
+    });
+    if (extractionJob) {
+      await enqueueJob(admin, extractionJob);
     }
 
     return NextResponse.json(

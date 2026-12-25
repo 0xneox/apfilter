@@ -53,7 +53,11 @@ const discoveryScanHandler: JobHandler = async ({ job }) => {
   });
 
   return {
-    note: `discovery.scan ${summary.status}: +${summary.newMatches} matches, ${summary.costUnits} units`,
+    note:
+      `discovery.scan ${summary.status}: ${summary.videosDiscovered} new videos, ` +
+      `${summary.queriesExecuted}/${summary.queriesAttempted} queries succeeded, ` +
+      `${summary.errors.length} query error(s), ${summary.costUnits} quota units` +
+      (summary.errors[0] ? `; first error: ${summary.errors[0].message}` : ""),
   };
 };
 

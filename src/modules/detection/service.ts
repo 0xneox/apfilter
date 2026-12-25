@@ -42,7 +42,7 @@ import type { DetectionSignal, ScoredSignal, TextSource } from "@/modules/detect
 import type { ClassificationResult } from "@/modules/providers/classification";
 import type { TranscriptSegment } from "@/modules/providers/transcription";
 import type { ContentCategory, TargetContextInput } from "@/modules/providers/types";
-import { collectTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
+import { collectPositiveTerms, parseBooleanQuery } from "@/modules/search/boolean-query";
 
 const logger = createLogger("detection-service");
 
@@ -145,7 +145,7 @@ export function buildSearchTargetContext(
       : "";
   const approvedVariants = readApprovedVariants(search.approved_variants);
   const parsed = parseBooleanQuery(search.keywords ?? "");
-  const queryTerms = parsed.ok && parsed.ast ? collectTerms(parsed.ast) : [];
+  const queryTerms = parsed.ok && parsed.ast ? collectPositiveTerms(parsed.ast) : [];
   const entityAliases = linkedEntities.flatMap((entity) => [
     entity.name,
     ...(entity.aliases ?? []),
@@ -490,7 +490,7 @@ export async function runDetection(options: {
 
   const variants = readApprovedVariants(search.approved_variants);
   const parsed = parseBooleanQuery(search.keywords ?? "");
-  const terms = parsed.ok && parsed.ast ? collectTerms(parsed.ast) : [];
+  const terms = parsed.ok && parsed.ast ? collectPositiveTerms(parsed.ast) : [];
 
   // Stages 1-3 — keyword match. The boolean expression gates the candidate.
   const keyword = runKeywordStage({ keywords: search.keywords, variants, sources });

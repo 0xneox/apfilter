@@ -214,11 +214,7 @@ export async function createAgent(
 
   const name = deriveAgentName(input.name, monitoredNames);
   const keywords = buildAgentBooleanQuery(monitoredNames, input.additionalKeywords);
-  const generatedVariants = buildVariantPreview(keywords);
-  const approvedVariants =
-    input.approvedVariants && Object.keys(input.approvedVariants).length > 0
-      ? input.approvedVariants
-      : generatedVariants;
+  const approvedVariants = input.approvedVariants ?? {};
   const exclusionKeywords = (input.exclusionKeywords ?? []).map((k) => k.trim()).filter(Boolean);
   const contextNotes = input.contextNotes?.trim() ?? "";
   const linkedEntityIds = await syncMonitoredEntities(

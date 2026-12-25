@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Play, Sparkles } from "lucide-react";
+import { SEARCH_LANGUAGE_OPTIONS } from "@/modules/search/languages";
 
 interface ClientOption {
   id: string;
@@ -23,16 +24,6 @@ interface NewScanFormProps {
 const PLATFORM_OPTIONS = [
   { value: "youtube", label: "YouTube" },
   { value: "instagram", label: "Instagram (Hashtag)" },
-];
-
-const LANGUAGE_OPTIONS = [
-  { value: "en", label: "English" },
-  { value: "hi", label: "Hindi" },
-  { value: "hi-Latn", label: "Hinglish" },
-  { value: "ta", label: "Tamil" },
-  { value: "te", label: "Telugu" },
-  { value: "bn", label: "Bengali" },
-  { value: "mr", label: "Marathi" },
 ];
 
 const CATEGORY_OPTIONS = [
@@ -117,21 +108,59 @@ export function NewScanForm({
   }
 
   async function startScan(searchId: string) {
-    const scanResponse = await fetch("/api/scans", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ searchId, platform: platforms[0] }),
-    });
-    const scanPayload = (await scanResponse.json()) as {
-      scanRunId?: string;
-      error?: string;
-    };
-    if (!scanResponse.ok || !scanPayload.scanRunId) {
-      setErrorMessage(scanPayload.error ?? "Search saved, but the scan could not start.");
+    const started: string[] = [];
+    const failures: Array<{ platform: string; error: string }> = [];
+
+    for (const platform of platforms) {
+      try {
+        const scanResponse = await fetch("/api/scans", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ searchId, platform }),
+        });
+        const scanPayload = (await scanResponse.json()) as {
+          scanRunId?: string;
+          error?: string;
+        };
+        if (scanResponse.ok && scanPayload.scanRunId) {
+          started.push(scanPayload.scanRunId);
+        } else {
+          failures.push({
+            platform,
+            error: scanPayload.error ?? "Could not start this platform scan.",
+          });
+        }
+      } catch (error) {
+        failures.push({
+          platform,
+          error: error instanceof Error ? error.message : "The scan request failed.",
+        });
+      }
+    }
+
+    if (started.length === 0) {
+      setErrorMessage(
+        failures.map(({ platform, error }) => `${platform}: ${error}`).join("; ") ||
+          "Search saved, but the scan could not start.",
+      );
       return;
     }
 
-    router.push(`/console/scans/${scanPayload.scanRunId}`);
+    if (started.length === 1 && failures.length === 0) {
+      router.push(`/console/scans/${started[0]}`);
+      return;
+    }
+
+    const query = new URLSearchParams({
+      runIds: started.join(","),
+      failures: JSON.stringify(
+        failures.map(({ platform, error }) => ({
+          platform,
+          error: error.slice(0, 240),
+        })),
+      ),
+    });
+    router.push(`/console/scans/group?${query.toString()}`);
   }
 
   async function updateExistingAndStart() {
@@ -339,6 +368,7 @@ export function NewScanForm({
                   <button
                     key={option.value}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => toggle(platforms, option.value, setPlatforms)}
                     className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                       active
@@ -355,15 +385,16 @@ export function NewScanForm({
 
           <div>
             <span className="mb-2 block text-[11px] font-medium text-slate-400">
-              Languages (auto-detect is on by default)
+              Language preferences (not a strict source filter)
             </span>
             <div className="flex flex-wrap gap-2">
-              {LANGUAGE_OPTIONS.map((option) => {
+              {SEARCH_LANGUAGE_OPTIONS.map((option) => {
                 const active = languages.includes(option.value);
                 return (
                   <button
                     key={option.value}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => toggle(languages, option.value, setLanguages)}
                     className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                       active
@@ -376,6 +407,11 @@ export function NewScanForm({
                 );
               })}
             </div>
+            <p className="mt-1.5 text-[10px] text-slate-500">
+              Saved with the search but not applied as a provider filter. Add accurate
+              transliterations under Suggested variants for language-specific queries; providers
+              may still return other languages.
+            </p>
           </div>
 
           <div>

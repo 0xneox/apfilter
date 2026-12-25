@@ -14,7 +14,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { getApiActor, isAdmin } from "@/lib/api/guard";
+import { canManagePrimaryWorkspace, getApiActor, isAdmin } from "@/lib/api/guard";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { listAgents } from "@/modules/agents/service";
 import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
@@ -64,9 +64,14 @@ function PlatformCard({ health }: { health: ConnectorHealthSummary }) {
         <div>
           Credentials:{" "}
           <span className={health.ready ? "text-emerald-300" : "text-rose-300"}>
-            {health.ready ? "ready" : "not ready"}
+            {health.ready ? "present" : "missing"}
           </span>
         </div>
+        {health.ready && health.platform === "youtube" && (
+          <div className="text-amber-200/80">
+            API access is unverified until a scan succeeds.
+          </div>
+        )}
         <div>
           Last success:{" "}
           <span className="text-slate-300">{relativeTime(health.lastSuccessAt)}</span>
@@ -92,7 +97,7 @@ function PlatformCard({ health }: { health: ConnectorHealthSummary }) {
       )}
       {!paused && !health.ready && (
         <p className="mt-2 text-[10px] text-amber-200/80">
-          Credentials missing — scans will return empty.
+          Credentials are missing — scans cannot query this source.
         </p>
       )}
     </div>
@@ -101,15 +106,34 @@ function PlatformCard({ health }: { health: ConnectorHealthSummary }) {
 
 export default async function DashboardPage() {
   const actor = await getApiActor();
-  if (actor && !isAdmin(actor) && actor.primaryClientId) {
-    const [entitlements, agents, recentRes] = await Promise.all([
+  const isWorkspaceOwner = actor ? await canManagePrimaryWorkspace(actor) && !isAdmin(actor) : false;
+  if (actor && !isAdmin(actor) && actor.primaryClientId && isWorkspaceOwner) {
+    const [entitlements, agents, recentRes, matchCountRes, needsReviewRes] = await Promise.all([
       getWorkspaceEntitlements(actor.supabase, actor.primaryClientId),
       listAgents(actor.supabase, actor.primaryClientId),
       actor.supabase
         .from("discovered_videos")
         .select("id", { count: "exact", head: true })
         .eq("client_id", actor.primaryClientId),
+      actor.supabase
+        .from("match")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", actor.primaryClientId)
+        .or("metadata->>meetsThreshold.is.null,metadata->>meetsThreshold.eq.true"),
+      actor.supabase
+        .from("match")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", actor.primaryClientId)
+        .eq("status", "new")
+        .or("metadata->>meetsThreshold.is.null,metadata->>meetsThreshold.eq.true"),
     ]);
+
+    const isNewWorkspace = agents.length === 0 && (recentRes.count ?? 0) === 0;
+    const workspaceMetricsError =
+      recentRes.error?.message ??
+      matchCountRes.error?.message ??
+      needsReviewRes.error?.message ??
+      null;
 
     return (
       <div className="space-y-8">
@@ -119,7 +143,7 @@ export default async function DashboardPage() {
               Workspace Overview
             </p>
             <h1 className="mt-1 text-2xl font-semibold text-white">
-              Monitoring & Plan Status
+              Monitoring &amp; Plan Status
             </h1>
             <p className="mt-1 text-sm text-slate-400">
               Track your token and query allowance, automated single/multi-name agents, and
@@ -146,7 +170,74 @@ export default async function DashboardPage() {
           </div>
         </div>
 
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {isNewWorkspace && (
+          <section className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-5">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-semibold text-white">
+                Get started with Apfilter
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Three quick steps to your first monitored result.
+            </p>
+            <ol className="mt-4 grid gap-3 sm:grid-cols-3">
+              {[
+                {
+                  href: "/console/agents",
+                  Icon: Bot,
+                  step: "1",
+                  title: "Create a monitoring agent",
+                  copy: "Add the names or brands you want watched.",
+                },
+                {
+                  href: "/console/scans/new",
+                  Icon: PlusCircle,
+                  step: "2",
+                  title: "Run your first scan",
+                  copy: "Discover matching public content.",
+                },
+                {
+                  href: "/console/discoveries",
+                  Icon: Search,
+                  step: "3",
+                  title: "Review discoveries",
+                  copy: "Inspect evidence before deciding.",
+                },
+              ].map(({ href, Icon, step, title, copy }) => (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    className="flex h-full flex-col gap-1 rounded-lg border border-slate-800 bg-slate-950/40 p-4 transition hover:border-slate-600"
+                  >
+                    <span className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-sky-500/15 text-[11px] text-sky-300">
+                        {step}
+                      </span>
+                      <Icon className="h-3.5 w-3.5 text-sky-400" />
+                      {title}
+                    </span>
+                    <span className="text-[11px] text-slate-400">{copy}</span>
+                  </Link>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-4 text-[11px] text-slate-400">
+              Auto-running agents and scheduled scans need Pro Monitor ($15/mo).{" "}
+              <Link href="/console/billing" className="text-sky-400 hover:text-sky-300">
+                Compare plans
+              </Link>
+            </p>
+          </section>
+        )}
+
+        {workspaceMetricsError && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+            Some workspace metrics could not be loaded: {workspaceMetricsError}
+          </div>
+        )}
+
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
             <div className="flex items-center justify-between text-xs text-slate-400">
               <span>Current Plan</span>
@@ -211,6 +302,22 @@ export default async function DashboardPage() {
               Total discoveries: {recentRes.count ?? 0}
             </div>
           </div>
+
+          <Link
+            href="/console/review?status=new"
+            className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-sky-500/40"
+          >
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Scored matches</span>
+              <Activity className="h-4 w-4 text-sky-400" />
+            </div>
+            <div className="mt-2 text-lg font-semibold text-white">
+              {matchCountRes.count ?? 0}
+            </div>
+            <div className="mt-2 text-[11px] text-slate-400">
+              {needsReviewRes.count ?? 0} need review
+            </div>
+          </Link>
         </section>
 
         <section className="rounded-xl border border-slate-800 bg-slate-900/60">
@@ -262,15 +369,22 @@ export default async function DashboardPage() {
     Date.now() - NEW_MATCH_WINDOW_DAYS * 24 * 60 * 60 * 1000,
   ).toISOString();
 
-  const [clientsRes, recentRes, searchesRes] = await Promise.all([
+  const [clientsRes, searchesRes] = await Promise.all([
     supabase.from("clients").select("id, name, slug, status, platforms, languages"),
-    supabase
-      .from("discovered_videos")
-      .select("client_id")
-      .gte("discovered_at", since)
-      .not("client_id", "is", null),
     supabase.from("search").select("id, client_id, status"),
   ]);
+  const clients = clientsRes.data ?? [];
+  const recentMatchCounts = await Promise.all(
+    clients.map(async (client) => {
+      const { count, error } = await supabase
+        .from("match")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", client.id)
+        .gte("created_at", since)
+        .or("metadata->>meetsThreshold.is.null,metadata->>meetsThreshold.eq.true");
+      return { clientId: client.id, count: count ?? 0, error };
+    }),
+  );
 
   let connectorHealth: ConnectorHealthSummary[] = [];
   try {
@@ -280,14 +394,14 @@ export default async function DashboardPage() {
   }
 
   const dbError =
-    clientsRes.error?.message ?? recentRes.error?.message ?? searchesRes.error?.message ?? null;
-
-  const clients = clientsRes.data ?? [];
+    clientsRes.error?.message ??
+    searchesRes.error?.message ??
+    recentMatchCounts.find((result) => result.error)?.error?.message ??
+    null;
 
   const newMatchesByClient = new Map<string, number>();
-  for (const row of recentRes.data ?? []) {
-    if (!row.client_id) continue;
-    newMatchesByClient.set(row.client_id, (newMatchesByClient.get(row.client_id) ?? 0) + 1);
+  for (const result of recentMatchCounts) {
+    newMatchesByClient.set(result.clientId, result.count);
   }
 
   const searchesByClient = new Map<string, { total: number; active: number }>();
@@ -316,13 +430,15 @@ export default async function DashboardPage() {
             platform strip so an empty result is never mistaken for &ldquo;nothing found&rdquo;.
           </p>
         </div>
-        <Link
-          href="/console/scans/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
-        >
-          <PlusCircle className="h-4 w-4" />
-          New scan
-        </Link>
+        {actor && isAdmin(actor) && (
+          <Link
+            href="/console/scans/new"
+            className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+          >
+            <PlusCircle className="h-4 w-4" />
+            New scan
+          </Link>
+        )}
       </div>
 
       {dbError && (
@@ -369,10 +485,9 @@ export default async function DashboardPage() {
         {ranked.length === 0 ? (
           <div className="flex flex-col items-center gap-3 p-10 text-center">
             <Activity className="h-8 w-8 text-slate-600" />
-            <p className="text-sm font-medium text-white">No clients yet</p>
+            <p className="text-sm font-medium text-white">No assigned client workspaces</p>
             <p className="max-w-md text-xs text-slate-400">
-              Create a client and a search, then start a scan. New matches will surface here
-              within seconds of the scan running.
+              Once a workspace is assigned, new matches and review work will surface here.
             </p>
           </div>
         ) : (
@@ -429,13 +544,23 @@ export default async function DashboardPage() {
                         {client.platforms.length > 0 ? client.platforms.join(", ") : "—"}
                       </td>
                       <td className="px-5 py-3">
-                        <Link
-                          href={`/console/scans/new?clientId=${client.id}`}
-                          className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
-                        >
-                          Start scan
-                          <ArrowRight className="h-3 w-3" />
-                        </Link>
+                        {actor && isAdmin(actor) ? (
+                          <Link
+                            href={`/console/scans/new?clientId=${client.id}`}
+                            className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
+                          >
+                            Start scan
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
+                        ) : (
+                          <Link
+                            href="/console/alerts"
+                            className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300"
+                          >
+                            Review alerts
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
+                        )}
                       </td>
                     </tr>
                   );

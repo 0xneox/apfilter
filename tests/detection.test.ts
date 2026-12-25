@@ -312,8 +312,10 @@ describe("scoring: buildSignals + scoreMatch + buildWhyMatched", () => {
   });
 
   it("assembles keyword + fuzzy signals and produces a breakdown", () => {
+    // The exact terms satisfy the keyword gate; the misspelt "Aacharya" is what
+    // the fuzzy stage is allowed to fire on (exact hits no longer double-count).
     const sources: TextSource[] = [
-      { field: "title", text: "Acharya Prashant Exposed", timestampMs: null },
+      { field: "title", text: "Acharya Prashant Exposed Aacharya", timestampMs: null },
     ];
     const keyword = runKeywordStage({
       keywords: "acharya AND prashant",
@@ -326,13 +328,27 @@ describe("scoring: buildSignals + scoreMatch + buildWhyMatched", () => {
     expect(signals.every((s) => s.detail.matchedTerms?.length)).toBe(true);
 
     const breakdown = scoreMatch({ signals, category: "defamation" });
-    // 1 - (1 - 0.5·1)(1 - 0.35·1) = 1 - 0.5·0.65 = 0.675
-    expect(breakdown.confidence).toBeCloseTo(0.675, 5);
+    // 1 - (1 - 0.5·1)(1 - 0.35·0.875) = 1 - 0.5·0.69375 = 0.653125
+    expect(breakdown.confidence).toBeCloseTo(0.653125, 5);
 
     const why = buildWhyMatched(breakdown.signals);
     expect(why).toContain('Keyword "acharya, prashant" in title');
     expect(why).toContain("Fuzzy");
     expect(why.indexOf("Keyword")).toBeLessThan(why.indexOf("Fuzzy"));
+  });
+
+  it("does not double-count an exact hit as both keyword and fuzzy", () => {
+    const sources: TextSource[] = [
+      { field: "title", text: "Acharya Prashant Exposed", timestampMs: null },
+    ];
+    const keyword = runKeywordStage({ keywords: "acharya AND prashant", sources });
+    const fuzzy = runFuzzyStage({ terms: ["acharya", "prashant"], sources });
+
+    expect(fuzzy.occurrences).toHaveLength(0);
+    const signals = buildSignals({ keyword, fuzzy, termCount: 2, llm: null });
+    expect(signals.map((s) => s.type)).toEqual(["keyword"]);
+    // A single exact title hit scores 0.5, not 0.675.
+    expect(scoreMatch({ signals, category: "defamation" }).confidence).toBeCloseTo(0.5, 5);
   });
 
   it("emits no keyword signal when the expression did not pass", () => {

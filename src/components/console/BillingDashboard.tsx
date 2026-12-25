@@ -21,6 +21,7 @@ interface BillingDashboardProps {
   plans: PlanDefinition[];
   initialEntitlements: WorkspaceEntitlements;
   initialLedger: TokenLedgerRow[];
+  billingMode: "mock" | "live";
   tokenCosts: {
     SCAN_QUERY_TOKENS: number;
     SCAN_QUERY_UNITS: number;
@@ -45,6 +46,7 @@ export function BillingDashboard({
   plans,
   initialEntitlements,
   initialLedger,
+  billingMode,
   tokenCosts,
 }: BillingDashboardProps) {
   const router = useRouter();
@@ -262,8 +264,9 @@ export function BillingDashboard({
         <div>
           <h2 className="text-sm font-semibold text-white">Subscription Plans</h2>
           <p className="text-xs text-slate-400">
-            Test billing mode is enabled so you can activate, renew, or cancel the $15/month plan
-            without external card charges until a payment gateway is wired.
+            {billingMode === "mock"
+              ? "Test billing mode is enabled so you can activate, renew, or cancel the $15/month plan without external card charges until a payment gateway is wired."
+              : "Activate Pro Monitor for $15/month to unlock automated agents, AI classification, and evidence-backed exports."}
           </p>
         </div>
 
@@ -349,15 +352,17 @@ export function BillingDashboard({
 
                   {isPaid && entitlements.subscriptionActive && (
                     <>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={handleRenew}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20 disabled:opacity-60"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        {busyAction === "renew" ? "Renewing..." : "Simulate Monthly Renewal"}
-                      </button>
+                      {billingMode === "mock" && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={handleRenew}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 transition hover:bg-sky-500/20 disabled:opacity-60"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          {busyAction === "renew" ? "Renewing..." : "Simulate Monthly Renewal"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busyAction !== null}
@@ -372,7 +377,7 @@ export function BillingDashboard({
                   {!isPaid && isCurrent && (
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-400">
                       <ShieldCheck className="h-3.5 w-3.5" />
-                      Current free preview
+                      Current plan
                     </span>
                   )}
                 </div>

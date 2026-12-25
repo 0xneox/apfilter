@@ -6,20 +6,20 @@ Dec 8, 2026 · @Bhawesh
 
 ## At a glance
 
-Scanning Tools is an **internal tool for our own team**, starting with the principal team. Our customers are **agencies** that manage the reputation of a brand or a public figure. For each one, the team runs keyword scans across social media, sees where the name is coming up, reviews what looks harmful, and sends the agency an Excel or CSV file and a summary report by email. It will not be opened to the public until the team is fully confident in it.
+The product supports two explicit audiences: **agency customers** manage their own isolated workspaces, while **Apfilter analysts** use provisioned accounts to work in assigned client workspaces. Both audiences monitor brands and public figures, review findings and evidence, and prepare reports. Analyst access is provisioned by the team; it is not self-selected during customer signup.
 
 | Question      | Phase 1 (now)                                                                                              |
 | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| Who uses it   | Our principal team; more of our team later                                                                 |
-| Customer      | Agencies that represent a brand or public figure (not the brand owner directly)                            |
+| Who uses it   | Agency workspace owners and Apfilter analysts with client-scoped access                                    |
+| Customer      | Agencies that represent a brand or public figure; analysts are the internal operating team                  |
 | Purpose       | Reputation management: find where the name is coming up and what is harmful                                |
 | Inputs        | Name of the brand or public figure, keywords, category, platforms, languages                               |
 | What it shows | That the scan is running, then a first report of what it has found so far; results keep arriving           |
-| Output        | Excel or CSV file, and a summary report by email to OTP-verified addresses                                 |
+| Output        | Reviewable in-app alerts, Excel/CSV exports, and scheduled reports                                         |
 | Categories    | Defamation first; piracy and impersonation later                                                           |
 | Platforms     | YouTube, Instagram and Facebook first; X next; others later                                                |
 | Languages     | English, Hindi, Hinglish, then Indian regional languages; detected automatically and shown on every result |
-| Not included  | Takedowns (a separate module, built after scanning works); public access                                   |
+| Not included  | Takedowns (a separate module); unassigned cross-client analyst access                                      |
 
 **Reference screenshots:** all 10 MarqVision screenshots are in **Reference: MarqVision**, below the Business process diagram. Their public free scan is parked for later.
 
@@ -122,7 +122,7 @@ free scan, live view · laptop mockup, sample data
 
 ## Who uses it
 
-Phase 1 is for our own team only, starting with the principal team. Agencies are our customers: they receive the outputs but do not log in yet.
+The initial rollout was staff-operated; the current product supports agency workspace owners alongside provisioned analysts. Agency customers can sign up for an isolated workspace, while analyst access remains staff-provisioned and client-assigned.
 
 | Role                    | Who                                                             | What they do                                                                                          |
 | ----------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -249,7 +249,7 @@ For the tech team: detailed requirements, platform access and limits, detection 
 
 Dec 8, 2026 · @Bhawesh
 
-Technical detail for the tech team, behind the plain PRD in the PRD tab. Users are internal only: team leads (called admins below) and analysts (called reviewers below). Clients never log in.
+Technical detail for the tech team, behind the plain PRD in the PRD tab. Staff roles remain team leads (admins) and analysts (reviewers); agency owners use self-service accounts scoped to their own workspace. Analysts are assigned to client workspaces and do not receive blanket cross-client access.
 
 ## Functional requirements
 

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Filter, Inbox, Search } from "lucide-react";
 import { ReviewQueueTable, type ReviewQueueRow } from "@/components/console/ReviewQueueTable";
+import { canManagePrimaryWorkspace, getApiActor } from "@/lib/api/guard";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { MatchStatus, SignalType } from "@/lib/supabase/types";
 import {
@@ -32,6 +33,7 @@ interface PageParams {
   dateFrom?: string;
   dateTo?: string;
   sort?: string;
+  page?: string;
 }
 
 function buildQuery(params: PageParams, override: Partial<PageParams>): string {
@@ -50,7 +52,11 @@ export default async function ReviewQueuePage({
   searchParams: Promise<PageParams>;
 }) {
   const params = await searchParams;
-  const supabase = await createServerSupabaseClient();
+  const actor = await getApiActor();
+  const canManageWorkspace = actor
+    ? await canManagePrimaryWorkspace(actor)
+    : false;
+  const supabase = actor?.supabase ?? (await createServerSupabaseClient());
 
   const status: ReviewStatusFilter =
     params.status && ["new", "confirmed", "dismissed", "escalated"].includes(params.status)
@@ -61,8 +67,11 @@ export default async function ReviewQueuePage({
       ? (params.signal as SignalType)
       : "all";
   const sort = params.sort === "recency" ? "recency" : "confidence";
+  const parsedPage = Number.parseInt(params.page ?? "1", 10);
+  const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+  const pageSize = 50;
 
-  const [{ items, error }, statusCounts, searchesRes] = await Promise.all([
+  const [{ items, error, hasMore, total }, statusCounts, searchesRes] = await Promise.all([
     listMatches(supabase, {
       searchId: params.searchId,
       platform: params.platform,
@@ -73,6 +82,8 @@ export default async function ReviewQueuePage({
       dateFrom: params.dateFrom ? `${params.dateFrom}T00:00:00.000Z` : undefined,
       dateTo: params.dateTo ? `${params.dateTo}T23:59:59.999Z` : undefined,
       sort,
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
     }),
     getStatusCounts(supabase),
     supabase.from("search").select("id, name, category").order("name", { ascending: true }),
@@ -114,7 +125,10 @@ export default async function ReviewQueuePage({
           return (
             <Link
               key={tab.key}
-              href={`/console/review${buildQuery(params, { status: tab.key === "all" ? undefined : tab.key })}`}
+              href={`/console/review${buildQuery(params, {
+                status: tab.key === "all" ? undefined : tab.key,
+                page: undefined,
+              })}`}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                 active
                   ? "border-sky-500 bg-sky-500/15 text-sky-200"
@@ -265,16 +279,50 @@ export default async function ReviewQueuePage({
           <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
             Run a scan so the detection chain can produce scored matches, or relax the filters.
           </p>
+          {page > 1 && (
+            <Link
+              href={`/console/review${buildQuery(params, { page: String(page - 1) })}`}
+              className="mt-4 inline-flex rounded-lg border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              Previous page
+            </Link>
+          )}
           <Link
-            href="/console/scans/new"
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+            href={canManageWorkspace ? "/console/scans/new" : "/console/alerts"}
+            className="mt-4 ml-2 inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
           >
             <Search className="h-3.5 w-3.5" />
-            New scan
+            {canManageWorkspace ? "New scan" : "Open alerts"}
           </Link>
         </div>
       ) : (
-        <ReviewQueueTable rows={rows} />
+        <>
+          <ReviewQueueTable rows={rows} />
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+            <span>
+              Showing {total === 0 ? 0 : (page - 1) * pageSize + 1}–
+              {Math.min(page * pageSize, total)} of {total} matches
+            </span>
+            <div className="flex gap-2">
+              {page > 1 && (
+                <Link
+                  href={`/console/review${buildQuery(params, { page: String(page - 1) })}`}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800"
+                >
+                  Previous
+                </Link>
+              )}
+              {hasMore && (
+                <Link
+                  href={`/console/review${buildQuery(params, { page: String(page + 1) })}`}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800"
+                >
+                  Next
+                </Link>
+              )}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

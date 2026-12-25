@@ -357,7 +357,7 @@ describe("intelligence export formatter", () => {
 
     expect(wbOrm.getWorksheet("Overall Report")?.rowCount).toBe(2);
     expect(wbOrm.getWorksheet("Scanning")?.rowCount).toBe(2);
-    expect(wbOrm.getWorksheet("PAF Submission")?.rowCount).toBe(1);
+    expect(wbOrm.getWorksheet("Manual Submissions")?.rowCount).toBe(1);
     expect(wbOrm.getWorksheet("360 Scan")?.rowCount).toBe(3);
     expect(wbOrm.getWorksheet("Repeat Channels")?.rowCount).toBe(2);
     expect(wbOrm.getWorksheet("Official Channel")?.rowCount).toBeGreaterThan(20);

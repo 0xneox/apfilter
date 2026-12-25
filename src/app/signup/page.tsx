@@ -13,7 +13,7 @@ export default function SignupPage() {
         missingCoreVars={envStatus.missingCoreVars}
       />
       <p className="mt-6 text-center text-xs text-slate-500">
-        Personal workspace provisioned automatically via Supabase Auth.
+        Agency workspaces are self-service. Apfilter analyst accounts are provisioned separately.
       </p>
     </main>
   );

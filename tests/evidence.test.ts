@@ -50,6 +50,7 @@ function makeContext(overrides: Partial<EvidenceCaptureContext> = {}): EvidenceC
     platform: "youtube",
     contentUrl: "https://www.youtube.com/watch?v=pv-123",
     post: makePost(),
+    analysis: null,
     signals: [
       { signalType: "keyword_match", strength: 0.9, weight: 0.5, contribution: 0.45 },
       { signalType: "named_entity", strength: 0.8, weight: 0.3, contribution: 0.24 },
@@ -144,7 +145,55 @@ describe("buildEvidenceManifest", () => {
     const reparsed = JSON.parse(json) as ReturnType<typeof buildEvidenceManifest>;
     expect(reparsed.matchId).toBe(manifest.matchId);
     expect(reparsed.files).toHaveLength(1);
-    expect(json).toContain(`"schemaVersion": "1.0"`);
+    expect(json).toContain(`"schemaVersion": "1.1"`);
+  });
+
+  it("preserves analysis, transcript, evidence, and claim context in the manifest", () => {
+    const analysis = {
+      analysisId: "analysis-1",
+      analyzedAt: "2026-01-10T10:00:00.000Z",
+      modelProvider: "sarvam",
+      modelName: "model-1",
+      promptVersion: "v3",
+      isAboutTarget: true,
+      identityConfidence: 0.91,
+      category: "ALLEGATION",
+      categoryConfidence: 0.85,
+      summary: "The clip makes an allegation about the target.",
+      reasoning: "The target is named in the transcript.",
+      isAiGenerated: false,
+      aiLikelihood: "none",
+      manipulationType: "none",
+      manipulationEvidence: [],
+      rawOutput: { summary: "The clip makes an allegation." },
+      transcript: {
+        provider: "sarvam",
+        modelName: "transcription-1",
+        language: "en",
+        confidence: 0.9,
+        fullText: "A transcript excerpt naming the target.",
+        segments: [],
+        createdAt: "2026-01-10T09:00:00.000Z",
+      },
+      evidence: [{
+        type: "TRANSCRIPT_EXCERPT",
+        excerpt: "naming the target",
+        timestampStartMs: 1000,
+        timestampEndMs: 2500,
+        sourceUrl: null,
+        confidence: 0.9,
+      }],
+      claims: [{
+        claimText: "A claim about the target.",
+        verificationStatus: "UNVERIFIED",
+        supportingEvidence: "",
+        contradictingEvidence: "",
+        unknowns: "No independent source was found.",
+        confidence: 0.6,
+      }],
+    };
+    const manifest = buildEvidenceManifest(makeContext({ analysis }), []);
+    expect(manifest.analysis).toEqual(analysis);
   });
 });
 
@@ -250,6 +299,37 @@ describe("renderEvidenceCertificate", () => {
     expect(html).toContain("named_entity");
     expect(html).toContain("confirmed");
     expect(html).toContain("defamation");
+  });
+
+  it("labels automated analysis as review context, not independent verification", () => {
+    const html = renderEvidenceCertificate(buildEvidenceManifest(
+      makeContext({
+        analysis: {
+          analysisId: "analysis-1",
+          analyzedAt: "2026-01-10T10:00:00.000Z",
+          modelProvider: "sarvam",
+          modelName: "model-1",
+          promptVersion: "v3",
+          isAboutTarget: true,
+          identityConfidence: 0.91,
+          category: "ALLEGATION",
+          categoryConfidence: 0.85,
+          summary: "The clip makes an allegation.",
+          reasoning: "The target is named.",
+          isAiGenerated: false,
+          aiLikelihood: "none",
+          manipulationType: "none",
+          manipulationEvidence: [],
+          rawOutput: {},
+          transcript: null,
+          evidence: [],
+          claims: [],
+        },
+      }),
+      [],
+    ));
+    expect(html).toContain("Automated analysis is an aid for review");
+    expect(html).toContain("model-1");
   });
 
   it("HTML-escapes untrusted values from the manifest", () => {
