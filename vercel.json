@@ -4,16 +4,8 @@
   "regions": ["iad1"],
   "crons": [
     {
-      "path": "/api/cron/queue",
-      "schedule": "*/2 * * * *"
-    },
-    {
       "path": "/api/cron/monitor",
       "schedule": "0 6 * * *"
-    },
-    {
-      "path": "/api/cron/export-schedules",
-      "schedule": "*/30 * * * *"
     }
   ]
 }
