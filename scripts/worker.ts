@@ -10,6 +10,9 @@ import { enqueueDueSchedules } from "@/modules/export/report";
 
 const logger = createLogger("worker-daemon");
 
+const QUEUE_POLL_INTERVAL_MS = 5_000;
+const MAX_DRAIN_PASSES_PER_BURST = 25;
+
 function loadEnvFiles(): void {
   const candidates = [".env.local", ".env"];
   for (const filename of candidates) {
@@ -46,6 +49,34 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+async function drainQueuesUntilIdle(
+  admin: ReturnType<typeof createAdminSupabaseClient>,
+  workerId: string,
+  signal: AbortSignal,
+  once: boolean,
+): Promise<{ processed: number; succeeded: number; failed: number }> {
+  let processed = 0;
+  let succeeded = 0;
+  let failed = 0;
+
+  for (let pass = 0; pass < MAX_DRAIN_PASSES_PER_BURST; pass += 1) {
+    if (signal.aborted) break;
+    const summary = await processQueueOnce(admin, { workerId, limitPerQueue: 10 });
+    processed += summary.processed;
+    succeeded += summary.succeeded;
+    failed += summary.failed;
+
+    if (summary.processed === 0 || (once && pass >= 10)) {
+      break;
+    }
+  }
+
+  if (processed > 0) {
+    logger.info("Processed background jobs", { processed, succeeded, failed });
+  }
+  return { processed, succeeded, failed };
+}
+
 async function main(): Promise<void> {
   loadEnvFiles();
   const telemetryEnabled = initTelemetry();
@@ -71,52 +102,67 @@ async function main(): Promise<void> {
   logger.info("24/7 Reputation Intelligence worker started", {
     once,
     scanIntervalMinutes: env.SCAN_INTERVAL_MINUTES,
+    queuePollIntervalSeconds: QUEUE_POLL_INTERVAL_MS / 1000,
     youtubeMaxQueriesPerCycle: env.YOUTUBE_MAX_QUERIES_PER_CYCLE,
     exportOutputDir: env.EXPORT_OUTPUT_DIR ?? null,
     logFilePath: env.LOG_FILE_PATH ?? null,
     telemetryEnabled,
   });
 
+  let nextScheduledCycleAt = 0;
+
   while (!controller.signal.aborted) {
-    const cycleStart = Date.now();
-    try {
-      const report = await runScheduledMonitoringCycles();
-      logger.info("Worker scheduled monitoring batch completed", {
-        targetsProcessed: report.cycles.length,
-        targetsSkipped: report.skippedTargets.length,
-        failures: report.failures,
-        cycles: report.cycles.map((cycle) => ({
-          target: cycle.targetName,
-          scans: cycle.scans.map((scan) => ({
-            platform: scan.platform,
-            status: scan.status,
-            discovered: scan.videosDiscovered,
-            duplicates: scan.duplicatesSkipped,
-            quota: scan.quotaUnitsUsed,
+    const now = Date.now();
+    if (now >= nextScheduledCycleAt) {
+      nextScheduledCycleAt = now + intervalMs;
+
+      try {
+        const report = await runScheduledMonitoringCycles();
+        logger.info("Worker scheduled monitoring batch completed", {
+          targetsProcessed: report.cycles.length,
+          targetsSkipped: report.skippedTargets.length,
+          failures: report.failures,
+          cycles: report.cycles.map((cycle) => ({
+            target: cycle.targetName,
+            scans: cycle.scans.map((scan) => ({
+              platform: scan.platform,
+              status: scan.status,
+              discovered: scan.videosDiscovered,
+              duplicates: scan.duplicatesSkipped,
+              quota: scan.quotaUnitsUsed,
+            })),
+            analyzed: cycle.analysis.succeeded,
+            newlyFlagged: cycle.analysis.newlyFlaggedAdverseCount,
+            adverseTotal: cycle.exportSnapshot.adverseCount,
+            localCsvPath: cycle.exportSnapshot.localCsvPath,
+            localXlsxPath: cycle.exportSnapshot.localXlsxPath,
           })),
-          analyzed: cycle.analysis.succeeded,
-          newlyFlagged: cycle.analysis.newlyFlaggedAdverseCount,
-          adverseTotal: cycle.exportSnapshot.adverseCount,
-          localCsvPath: cycle.exportSnapshot.localCsvPath,
-          localXlsxPath: cycle.exportSnapshot.localXlsxPath,
-        })),
-      });
-      if (once && report.failures.length > 0) process.exitCode = 1;
-    } catch (error) {
-      logger.error("Worker monitoring cycle failed", {
-        error: error instanceof Error ? error.message : "unknown",
-      });
-      captureException(error, { phase: "monitoring_cycle" });
-      if (once) {
-        process.exitCode = 1;
+        });
+        if (once && report.failures.length > 0) process.exitCode = 1;
+      } catch (error) {
+        logger.error("Worker monitoring cycle failed", {
+          error: error instanceof Error ? error.message : "unknown",
+        });
+        captureException(error, { phase: "monitoring_cycle" });
+        if (once) {
+          process.exitCode = 1;
+        }
+      }
+
+      try {
+        const scheduled = await enqueueDueSchedules(admin);
+        if (scheduled.checked > 0) {
+          logger.info("Checked scheduled reports", { ...scheduled });
+        }
+      } catch (error) {
+        logger.error("Scheduled report check failed", {
+          error: error instanceof Error ? error.message : "unknown",
+        });
       }
     }
 
     try {
-      const queueSummary = await processQueueOnce(admin, { workerId, limitPerQueue: 5 });
-      if (queueSummary.processed > 0) {
-        logger.info("Processed background jobs", { ...queueSummary });
-      }
+      await drainQueuesUntilIdle(admin, workerId, controller.signal, once);
     } catch (error) {
       logger.error("Queue drain failed", {
         error: error instanceof Error ? error.message : "unknown",
@@ -127,27 +173,11 @@ async function main(): Promise<void> {
       }
     }
 
-    try {
-      const scheduled = await enqueueDueSchedules(admin);
-      if (scheduled.checked > 0) {
-        logger.info("Checked scheduled reports", { ...scheduled });
-      }
-    } catch (error) {
-      logger.error("Scheduled report check failed", {
-        error: error instanceof Error ? error.message : "unknown",
-      });
-    }
-
     if (once || controller.signal.aborted) {
       break;
     }
 
-    const elapsedMs = Date.now() - cycleStart;
-    const waitMs = Math.max(intervalMs - elapsedMs, 10_000);
-    logger.info("Sleeping until next scheduled monitoring cycle", {
-      nextRunInSeconds: Math.round(waitMs / 1000),
-    });
-    await sleep(waitMs, controller.signal);
+    await sleep(QUEUE_POLL_INTERVAL_MS, controller.signal);
   }
 
   logger.info("Worker exited cleanly");
@@ -160,4 +190,3 @@ void main().catch((error) => {
   captureException(error, { phase: "worker_startup" });
   process.exitCode = 1;
 });
-

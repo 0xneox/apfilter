@@ -75,8 +75,11 @@ export async function fetchYouTubeCaptions(
     const watchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
       headers: {
         "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!watchRes.ok) {
@@ -94,12 +97,25 @@ export async function fetchYouTubeCaptions(
     const json3Url = new URL(chosen.baseUrl);
     json3Url.searchParams.set("fmt", "json3");
 
-    const captionRes = await fetch(json3Url.toString(), { cache: "no-store" });
+    const captionRes = await fetch(json3Url.toString(), {
+      headers: {
+        "Accept-Language": "en-US,en;q=0.9,hi;q=0.8",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!captionRes.ok) {
       return null;
     }
 
-    const payload = (await captionRes.json()) as Json3TimedText;
+    const rawBody = await captionRes.text();
+    if (!rawBody.trim() || rawBody.trim().startsWith("<")) {
+      return null;
+    }
+
+    const payload = JSON.parse(rawBody) as Json3TimedText;
     const segments: TranscriptSegment[] = [];
 
     for (const event of payload.events ?? []) {
