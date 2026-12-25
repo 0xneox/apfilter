@@ -1,6 +1,8 @@
 import Link from "next/link";
-import { ArrowLeft, AlertTriangle } from "lucide-react";
+import { ArrowLeft, AlertTriangle, Sparkles } from "lucide-react";
 import { NewScanForm } from "@/components/console/NewScanForm";
+import { getApiActor } from "@/lib/api/guard";
+import { getWorkspaceEntitlements } from "@/modules/billing/entitlements";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +18,8 @@ export default async function NewScanPage({
   searchParams: Promise<{ clientId?: string }>;
 }) {
   const params = await searchParams;
-  const supabase = await createServerSupabaseClient();
+  const actor = await getApiActor();
+  const supabase = actor?.supabase ?? (await createServerSupabaseClient());
 
   const { data: clients, error } = await supabase
     .from("clients")
@@ -27,7 +30,11 @@ export default async function NewScanPage({
   const initialClientId =
     params.clientId && options.some((client) => client.id === params.clientId)
       ? params.clientId
-      : options[0]?.id ?? null;
+      : actor?.primaryClientId ?? options[0]?.id ?? null;
+
+  const entitlements = initialClientId
+    ? await getWorkspaceEntitlements(supabase, initialClientId).catch(() => null)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -62,15 +69,36 @@ export default async function NewScanPage({
         </div>
       )}
 
+      {entitlements && !entitlements.subscriptionActive && (
+        <div className="flex flex-col justify-between gap-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:flex-row sm:items-center">
+          <div className="text-xs text-amber-200">
+            <strong className="text-amber-100">Free Preview:</strong> Subscribe to{" "}
+            <strong>Pro Monitor ($15/month)</strong> to run scans and activate automated
+            monitoring.
+          </div>
+          <Link
+            href="/console/billing"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Subscribe $15/mo
+          </Link>
+        </div>
+      )}
+
       {options.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
-          <p className="text-sm font-medium text-white">No clients yet</p>
+          <p className="text-sm font-medium text-white">No workspace yet</p>
           <p className="mt-1 text-xs text-slate-400">
-            Create a client before starting a scan. Clients group every search and its results.
+            Sign out and sign back in to initialize your workspace before starting a scan.
           </p>
         </div>
       ) : (
-        <NewScanForm clients={options} initialClientId={initialClientId} />
+        <NewScanForm
+          clients={options}
+          initialClientId={initialClientId}
+          subscriptionActive={entitlements?.subscriptionActive ?? true}
+        />
       )}
     </div>
   );

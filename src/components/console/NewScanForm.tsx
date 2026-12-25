@@ -17,13 +17,12 @@ interface ExistingSearch {
 interface NewScanFormProps {
   clients: ClientOption[];
   initialClientId: string | null;
+  subscriptionActive?: boolean;
 }
 
 const PLATFORM_OPTIONS = [
   { value: "youtube", label: "YouTube" },
-  { value: "instagram", label: "Instagram" },
-  { value: "facebook", label: "Facebook" },
-  { value: "manual", label: "Manual URL" },
+  { value: "instagram", label: "Instagram (Hashtag)" },
 ];
 
 const LANGUAGE_OPTIONS = [
@@ -47,7 +46,11 @@ type VariantMap = Record<string, string[]>;
 const inputClass =
   "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none";
 
-export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
+export function NewScanForm({
+  clients,
+  initialClientId,
+  subscriptionActive = true,
+}: NewScanFormProps) {
   const router = useRouter();
 
   const [clientId, setClientId] = useState(initialClientId ?? clients[0]?.id ?? "");
@@ -248,28 +251,37 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-slate-400">Client</label>
-            <select
-              value={clientId}
-              onChange={(event) => {
-                setClientId(event.target.value);
-                setExistingSearch(null);
-                setErrorMessage(null);
-              }}
-              className={inputClass}
-            >
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {clients.length > 1 ? (
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                Workspace / Client
+              </label>
+              <select
+                value={clientId}
+                onChange={(event) => {
+                  setClientId(event.target.value);
+                  setExistingSearch(null);
+                  setErrorMessage(null);
+                }}
+                className={inputClass}
+              >
+                {clients.map((client) => (
+                  <option key={client.id} value={client.id}>
+                    {client.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
+              <span className="text-slate-400">Workspace</span>
+              <span className="font-medium text-slate-200">{clients[0]?.name}</span>
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block text-[11px] font-medium text-slate-400">
-              Brand or public figure name
+              Person or brand name to monitor
             </label>
             <input
               type="text"
@@ -279,7 +291,7 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
                 setExistingSearch(null);
                 setErrorMessage(null);
               }}
-              placeholder="e.g. a public figure or brand"
+              placeholder="Type any person, public figure, or brand name"
               className={inputClass}
             />
           </div>
@@ -462,14 +474,16 @@ export function NewScanForm({ clients, initialClientId }: NewScanFormProps) {
         <button
           type="button"
           onClick={handleStart}
-          disabled={busy}
+          disabled={busy || !subscriptionActive}
           className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
         >
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
           {busy ? "Starting scan..." : "Start scan"}
         </button>
         <span className="text-[11px] text-slate-400">
-          The scan runs in the background — you will see results arrive live.
+          {subscriptionActive
+            ? "The scan runs in the background — you will see results arrive live."
+            : "Subscribe to Pro Monitor ($15/month) to start scans."}
         </span>
       </div>
     </div>
